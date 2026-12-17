@@ -58,6 +58,7 @@ jobs:
           name: tauri-installer
           path: |
             src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/nsis/*-setup.exe
             src-tauri/target/release/bundle/nsis/*.exe
 
   publish:
@@ -71,6 +72,16 @@ jobs:
           merge-multiple: true
       - run: ls -la artifacts/
       - name: GitHub Release
-        run: gh release create "${{ github.ref_name }}" artifacts/* --generate-notes
+        shell: bash
+        run: |
+          # artifact globs land in subdirs; flatten actual files only
+          mkdir -p flat
+          find artifacts -type f -exec cp {} flat/ \;
+          ls -la flat/
+          if gh release view "${{ github.ref_name }}" >/dev/null 2>&1; then
+            gh release upload "${{ github.ref_name }}" flat/* --clobber
+          else
+            gh release create "${{ github.ref_name }}" flat/* --generate-notes
+          fi
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
