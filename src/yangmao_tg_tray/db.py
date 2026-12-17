@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts(
@@ -205,6 +205,23 @@ class Database:
                     (cutoff_iso,),
                 ).fetchall()
             ]
+
+    def messages_recent(self, hours: int = 6, limit: int = 200) -> list[dict]:
+        """Newest-first message feed for the UI stream tab."""
+        cutoff = (datetime.now() - timedelta(hours=hours)).isoformat()
+        with self._lock:
+            rows = self.con.execute(
+                "SELECT account, chat_title, sender, ts, text, alert FROM msgs "
+                "WHERE ts >= ? ORDER BY ts DESC, id DESC LIMIT ?",
+                (cutoff, limit),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def chat_titles(self) -> list[str]:
+        with self._lock:
+            return [r[0] for r in self.con.execute(
+                "SELECT DISTINCT chat_title FROM msgs WHERE chat_title IS NOT NULL ORDER BY chat_title"
+            ).fetchall()]
 
     def manual_rows_since(self, cutoff_iso: str, min_len: int, limit: int) -> list[tuple]:
         with self._lock:

@@ -45,4 +45,16 @@ export interface AppConfig {
   report_times: string[]
   proxy: ProxyConfig
   sweeping: boolean
+  feed_retention: number
+}
+
+export interface FeedMessage {
+  account: string
+  chat_id?: number
+  chat_title: string
+  msg_id?: number
+  sender: string
+  ts: string
+  text: string
+  alert: number
 }

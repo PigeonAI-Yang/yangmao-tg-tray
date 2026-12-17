@@ -4293,7 +4293,7 @@ dependencies = [
 
 [[package]]
 name = "yangmao-tg-tray"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "once_cell",
  "serde",
