@@ -67,5 +67,8 @@ jobs:
       # tauri-build embeds frontendDist path in context; a vite build output must exist
       - run: npm ci && npx vite build
         working-directory: frontend
+      # tauri-build validates bundle resources — provide the sidecar placeholder
+      - run: touch yangmao-tg-rpc.exe
+        working-directory: src-tauri
       - run: cargo check
         working-directory: src-tauri

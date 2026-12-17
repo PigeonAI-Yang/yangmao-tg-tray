@@ -63,9 +63,7 @@ class RpcServer:
             try:
                 spec = json.loads(raw)
                 if spec and spec[0] != "none":
-                    import socks
-
-                    kind = socks.SOCKS5 if spec[0].lower() == "socks5" else socks.HTTP
+                    kind = 2 if spec[0].lower() == "socks5" else 3  # SOCKS5 / HTTP
                     return (kind, spec[1], int(spec[2]))
             except Exception:
                 pass
