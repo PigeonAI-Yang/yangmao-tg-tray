@@ -1,0 +1,26 @@
+# secrets & sessions — never commit
+*.session
+*.session-journal
+accounts/
+watch.db
+watch.db-*
+watch.json.local
+reports/
+authkeys.json
+mtp_auth.bin
+tdata_copy/
+
+# python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+dist/
+build/
+.venv/
+venv/
+
+# tooling
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
