@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import threading
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts(
@@ -208,7 +208,7 @@ class Database:
 
     def messages_recent(self, hours: int = 6, limit: int = 200) -> list[dict]:
         """Newest-first message feed for the UI stream tab."""
-        cutoff = (datetime.now() - timedelta(hours=hours)).isoformat()
+        cutoff = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
         with self._lock:
             rows = self.con.execute(
                 "SELECT account, chat_title, sender, ts, text, alert FROM msgs "

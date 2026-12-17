@@ -4,6 +4,7 @@ import type { Account, FeedMessage, QrLoginState, SweepResult } from './types'
 import Sidebar from './components/Sidebar'
 import AccountDetail from './components/AccountDetail'
 import FeedTab from './components/FeedTab'
+import ReportTab from './components/ReportTab'
 import QrLoginModal from './components/QrLoginModal'
 import SettingsModal from './components/SettingsModal'
 import TopBar from './components/TopBar'
@@ -17,7 +18,8 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [qrState, setQrState] = useState<QrLoginState | null>(null)
   const [toast, setToast] = useState<string | null>(null)
-  const [tab, setTab] = useState<'feed' | 'detail'>('feed')
+  const [tab, setTab] = useState<'feed' | 'detail' | 'report'>('feed')
+  const [reportFocus, setReportFocus] = useState<string | null>(null)
   const [feed, setFeed] = useState<FeedMessage[]>([])
   const [feedRetention, setFeedRetention] = useState(200)
 
@@ -86,6 +88,9 @@ export default function App() {
         refreshAccounts().catch(() => undefined)
       } else if (ev.event === 'report_ready') {
         flash('日报已生成')
+        // jump to the report tab so the user sees it without digging
+        setTab('report')
+        setReportFocus(null)
       }
     })
     return () => {
@@ -106,13 +111,17 @@ export default function App() {
         sweeping={sweeping}
         intervalMin={intervalMin}
         onSweepNow={() => {
-          rpc('sweep_now').catch(() => undefined)
+          setSweeping(true)  // optimistic — cleared by sweep_state/sweep_done events
+          rpc('sweep_now').catch(() => setSweeping(false))
         }}
         onReport={() => {
-          rpc<{ markdown: string }>('report_generate')
+          // generate + land on the report tab showing the fresh file
+          rpc<{ path: string; markdown: string }>('report_generate')
             .then((r) => {
-              navigator.clipboard.writeText(r.markdown).catch(() => undefined)
-              flash('日报已生成并复制到剪贴板')
+              const name = r.path.split(/[\\/]/).pop() ?? 'latest.md'
+              setTab('report')
+              setReportFocus(name)
+              flash('日报已生成')
             })
             .catch((e) => flash(`日报失败：${e.message}`))
         }}
@@ -147,9 +156,19 @@ export default function App() {
             >
               账号详情
             </button>
+            <button
+              onClick={() => setTab('report')}
+              className={`rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
+                tab === 'report' ? 'bg-accent/20 text-accent-bright' : 'text-zinc-500 hover:text-zinc-200'
+              }`}
+            >
+              日报
+            </button>
           </div>
           {tab === 'feed' ? (
             <FeedTab messages={feed} onClear={() => setFeed([])} retention={feedRetention} />
+          ) : tab === 'report' ? (
+            <ReportTab focusName={reportFocus} />
           ) : account ? (
             <div className="min-h-0 flex-1 overflow-y-auto">
               <AccountDetail account={account} />

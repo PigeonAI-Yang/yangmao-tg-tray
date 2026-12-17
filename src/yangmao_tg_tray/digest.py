@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from .db import Database
 from .filters import DEFAULT_SPAM
@@ -21,7 +21,7 @@ def generate_report(
     now: datetime | None = None,
 ) -> str:
     """Build the markdown digest. `now` injectable for tests."""
-    now = now or datetime.now()
+    now = now or datetime.now(timezone.utc)
     cutoff = (now - timedelta(hours=hours)).isoformat()
     spam_re = re.compile(spam_pattern or DEFAULT_SPAM, re.I)
 
@@ -85,7 +85,7 @@ def write_report(
     now: datetime | None = None,
 ) -> str:
     """Write digest to reports/<ts>.md plus latest.md copy. Returns the path."""
-    now = now or datetime.now()
+    now = now or datetime.now(timezone.utc)
     os.makedirs(reports_dir, exist_ok=True)
     body = generate_report(db, hours=hours, account=account, now=now)
     name = f"digest-{now:%Y%m%d-%H%M}.md"

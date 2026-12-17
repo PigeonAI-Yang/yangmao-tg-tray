@@ -10,7 +10,7 @@ import asyncio
 import logging
 import threading
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 
 from .config import API_HASH, API_ID, Config
 from .db import Database
@@ -110,7 +110,7 @@ async def sweep_account(client, account_key: str, cfg, db: Database, user_id: in
             res.errors.append(f"{target}: {e}")
 
     if user_id is not None:
-        ts = db.last_ts(account_key) or datetime.now().isoformat()
+        ts = db.last_ts(account_key) or datetime.now(timezone.utc).isoformat()
         db.touch_account_activity(user_id, ts, res.new)
     return res
 

@@ -39,6 +39,23 @@ def test_touch_and_reset(db):
     assert db.get_account(9)["new_today"] == 0
 
 
+def test_messages_recent_utc(db):
+    """msgs.ts stores UTC ISO (+00:00); cutoff must compare in the same frame."""
+    from datetime import datetime, timedelta, timezone
+
+    now_utc = datetime.now(timezone.utc)
+    recent = (now_utc - timedelta(hours=1)).isoformat()
+    old = (now_utc - timedelta(hours=20)).isoformat()
+    db.insert_msg("a", 1, "g", 1, "s", recent, "fresh message here", 0)
+    db.insert_msg("a", 1, "g", 2, "s", old, "stale message here", 0)
+    rows = db.messages_recent(hours=6, limit=10)
+    assert len(rows) == 1
+    assert rows[0]["text"] == "fresh message here"
+    # naive local now() would produce a cutoff ~8h off and miss/misinclude
+    titles = db.chat_titles()
+    assert titles == ["g"]
+
+
 def test_settings_roundtrip(db):
     assert db.get_setting("k") is None
     db.set_setting("k", "v")

@@ -23,8 +23,10 @@ from .accounts import register_login
 from .config import Paths, load_config
 from .db import Database
 from .digest import write_report
+from .filters import classify, compile_filters
+from .listener import ListenerManager
 from .login_qr import LoginCancelled, LoginState, qr_login
-from .watcher import new_client, sweep_account
+from .watcher import SweepEngine, new_client, sweep_account
 
 # zh-CN Windows console defaults to GBK; without reconfigure the first CJK
 # character in a JSON payload raises UnicodeEncodeError and kills the whole
@@ -61,6 +63,8 @@ class RpcServer:
         self._sweep_task: asyncio.Task | None = None
         self._logins: dict[str, dict] = {}
         self._login_seq = 0
+        self._listeners: ListenerManager | None = None
+        self._recent_msgs: dict[str, float] = {}  # dedup live vs catchup emits
 
     # ---------- notifications ----------
     def notify(self, event: str, data) -> None:
@@ -292,6 +296,37 @@ class RpcServer:
             return {"error": str(e)}
         return {"watch": groups}
 
+    async def reports_list(self, _params):
+        """List generated digest files, newest first."""
+        import glob
+        import os
+
+        out = []
+        for p in glob.glob(os.path.join(self.paths.reports_dir, "digest-*.md")):
+            out.append({
+                "name": os.path.basename(p),
+                "path": p,
+                "mtime": os.path.getmtime(p),
+            })
+        out.sort(key=lambda r: r["mtime"], reverse=True)
+        latest = os.path.join(self.paths.reports_dir, "latest.md")
+        if os.path.exists(latest):
+            out.insert(0, {"name": "latest.md", "path": latest, "mtime": os.path.getmtime(latest)})
+        return {"reports": out}
+
+    async def report_read(self, params):
+        """Read one report file by basename — traversal-proof."""
+        import os
+
+        name = os.path.basename(str(params.get("name", "")))
+        if not name.endswith(".md"):
+            return {"error": "not a markdown report"}
+        path = os.path.join(self.paths.reports_dir, name)
+        if not os.path.exists(path):
+            return {"error": "not found"}
+        with open(path, encoding="utf-8") as f:
+            return {"name": name, "markdown": f.read()}
+
     async def messages_recent(self, params):
         hours = int(params.get("hours", 6))
         limit = int(params.get("limit", self.feed_retention()))
@@ -328,8 +363,80 @@ class RpcServer:
         asyncio.get_running_loop().call_later(0.3, asyncio.get_running_loop().stop)
         return {"ok": True}
 
+    # ---------- live feed ----------
+    def _emit_dedup(self, payload: dict) -> None:
+        """Emit new_message once per (account,chat,msg) within a window —
+        the live push and the throttled catch-up sweep both see the same
+        message and would otherwise double-post to the feed."""
+        import time
+
+        key = f"{payload.get('account')}:{payload.get('chat_id')}:{payload.get('msg_id')}"
+        now = time.monotonic()
+        last = self._recent_msgs.get(key, 0)
+        if now - last < 300:
+            return
+        self._recent_msgs[key] = now
+        if len(self._recent_msgs) > 5000:
+            cutoff = now - 600
+            self._recent_msgs = {k: v for k, v in self._recent_msgs.items() if v > cutoff}
+        payload["alert"] = int(payload.get("alert") or 0)
+        self.notify("new_message", payload)
+
+    def _on_listener_event(self, kind: str, data) -> None:
+        if kind != "live_message":
+            return
+        # classify alert with the account's own regexes
+        account_key = data.get("account")
+        try:
+            acfg = self.account_cfg(account_key)
+            alert_re, spam_re = compile_filters(acfg.alert_regex, acfg.spam_regex)
+            flag = classify(data.get("text") or "", alert_re, spam_re, acfg.min_len)
+            data["alert"] = flag if flag is not None else 0
+        except Exception:
+            data["alert"] = 0
+        self._emit_dedup(data)
+
+    async def _catchup_account(self, account_key: str) -> None:
+        """Post-live-event catch-up for one account — same insert path as
+        the periodic sweep so filters/dedup/state stay single-sourced."""
+        if self._sweeping:
+            return
+        self._sweeping = True
+        try:
+            acc = next(
+                (a for a in self.db.list_accounts() if SweepEngine.account_key(a) == account_key),
+                None,
+            )
+            if acc is None:
+                return
+            acfg = self.account_cfg(account_key)
+            if not acfg.watch:
+                return
+            collected: list[dict] = []
+            client = new_client(acc["session_path"], proxy=acfg.proxy)
+            try:
+                await client.connect()
+                if await client.is_user_authorized():
+                    await sweep_account(
+                        client, account_key, acfg, self.db,
+                        user_id=acc["user_id"], on_msg=collected.append,
+                    )
+            finally:
+                try:
+                    await client.disconnect()
+                except Exception:
+                    pass
+            for m in collected:
+                self._emit_dedup(m)
+        except Exception:
+            log.exception("listener catchup failed for %s", account_key)
+        finally:
+            self._sweeping = False
+
     # ---------- sweep loop ----------
     async def _run_sweep(self):
+        if self._sweeping:
+            return  # listener catch-up or another sweep already owns the flag
         self._sweeping = True
         self.notify("sweep_state", {"sweeping": True})
         try:
@@ -384,6 +491,17 @@ class RpcServer:
 
     async def _loop(self):
         self._wake = asyncio.Event()
+        # persistent realtime listeners — one telethon client per account,
+        # push updates trigger throttled catch-up sweeps
+        self._listeners = ListenerManager(
+            self.db, self.cfg, self.paths,
+            on_catchup=self._catchup_account,
+            on_event=self._on_listener_event,
+        )
+        try:
+            await self._listeners.start()
+        except Exception:
+            log.exception("listener start failed")
         while not self._stop:
             if not self._sweeping:
                 try:
@@ -416,6 +534,7 @@ class RpcServer:
         "proxy_get", "proxy_set", "proxy_test",
         "watch_get", "watch_set", "config_get", "shutdown",
         "messages_recent", "feed_retention_set",
+        "reports_list", "report_read",
     }
 
     async def handle(self, line: str) -> None:
@@ -453,7 +572,7 @@ async def amain(home: str | None = None) -> None:
     logging.basicConfig(level=logging.WARNING, stream=sys.stderr,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     server = RpcServer(home)
-    _emit({"event": "sidecar_ready", "data": {"version": "0.2.3", "data_dir": server.paths.root}})
+    _emit({"event": "sidecar_ready", "data": {"version": "0.2.4", "data_dir": server.paths.root}})
 
     lines: queue.Queue[str | None] = queue.Queue()
     threading.Thread(target=_stdin_thread, args=(lines,), daemon=True).start()
@@ -470,6 +589,11 @@ async def amain(home: str | None = None) -> None:
         server._stop = True
         if server._wake:
             server._wake.set()
+        if server._listeners is not None:
+            try:
+                await server._listeners.stop_all()
+            except Exception:
+                pass
         sweep_loop.cancel()
 
 
