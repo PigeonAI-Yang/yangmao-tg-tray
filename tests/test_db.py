@@ -39,21 +39,42 @@ def test_touch_and_reset(db):
     assert db.get_account(9)["new_today"] == 0
 
 
-def test_messages_recent_utc(db):
-    """msgs.ts stores UTC ISO (+00:00); cutoff must compare in the same frame."""
-    from datetime import datetime, timedelta, timezone
+def test_messages_recent_beijing(db):
+    """msgs.ts stores Beijing time (+08:00); cutoff must compare in the same frame."""
+    from datetime import timedelta
 
-    now_utc = datetime.now(timezone.utc)
-    recent = (now_utc - timedelta(hours=1)).isoformat()
-    old = (now_utc - timedelta(hours=20)).isoformat()
+    from yangmao_tg_tray.config import cn_now
+
+    now_cn = cn_now()
+    recent = (now_cn - timedelta(hours=1)).isoformat()
+    old = (now_cn - timedelta(hours=20)).isoformat()
     db.insert_msg("a", 1, "g", 1, "s", recent, "fresh message here", 0)
     db.insert_msg("a", 1, "g", 2, "s", old, "stale message here", 0)
     rows = db.messages_recent(hours=6, limit=10)
     assert len(rows) == 1
     assert rows[0]["text"] == "fresh message here"
-    # naive local now() would produce a cutoff ~8h off and miss/misinclude
+    assert rows[0]["ts"].endswith("+08:00")
     titles = db.chat_titles()
     assert titles == ["g"]
+
+
+def test_tz_migration_utc_to_cst(tmp_path):
+    """Pre-0.2.4 rows stored UTC (+00:00) get rewritten to +08:00 once."""
+    from yangmao_tg_tray.db import Database
+
+    dbfile = str(tmp_path / "mig.db")
+    # seed a db, inject a UTC-stamped row, clear the marker, reopen → migrate
+    d = Database(dbfile)
+    d.insert_msg("a", 1, "g", 1, "s", "2026-12-17T06:00:00+00:00", "utc row", 0)
+    d.set_setting("tz_migrated", "")  # force re-run path is skipped; instead delete marker
+    d.con.execute("DELETE FROM settings WHERE key='tz_migrated'")
+    d.con.commit()
+    d.close()
+    d2 = Database(dbfile)  # __init__ runs migration
+    row = d2.con.execute("SELECT ts FROM msgs WHERE msg_id=1").fetchone()
+    assert row["ts"] == "2026-12-17T14:00:00+08:00"
+    assert d2.get_setting("tz_migrated") == "1"
+    d2.close()
 
 
 def test_settings_roundtrip(db):

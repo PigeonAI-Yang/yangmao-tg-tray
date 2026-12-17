@@ -17,10 +17,9 @@ import logging
 import queue
 import sys
 import threading
-from datetime import datetime
 
 from .accounts import register_login
-from .config import Paths, load_config
+from .config import Paths, cn_now, load_config
 from .db import Database
 from .digest import write_report
 from .filters import classify, compile_filters
@@ -508,7 +507,7 @@ class RpcServer:
                     await self._run_sweep()
                 except Exception:
                     log.exception("sweep round failed")
-            now = datetime.now()
+            now = cn_now()
             for t in (await self.report_times_get({}))["times"]:
                 try:
                     hh, mm = (int(x) for x in t.split(":"))

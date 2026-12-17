@@ -19,6 +19,7 @@ import shutil
 import tempfile
 from dataclasses import dataclass, field
 
+from .config import CN_TZ, cn_now
 from .watcher import SweepEngine, new_client
 
 log = logging.getLogger(__name__)
@@ -147,9 +148,8 @@ class ListenerManager:
                         return
                     s = self.states[_key]
                     s.events += 1
-                    from datetime import datetime
 
-                    s.last_event_ts = datetime.now().isoformat(timespec="seconds")
+                    s.last_event_ts = cn_now().isoformat(timespec="seconds")
                     sender_obj = getattr(msg, "sender", None)
                     sender = ""
                     if sender_obj is not None:
@@ -160,7 +160,7 @@ class ListenerManager:
                         "chat_title": _titles.get(chat_id, ""),
                         "msg_id": getattr(msg, "id", 0),
                         "sender": sender,
-                        "ts": msg.date.isoformat() if getattr(msg, "date", None) else "",
+                        "ts": msg.date.astimezone(CN_TZ).isoformat() if getattr(msg, "date", None) else "",
                         "text": (getattr(msg, "message", "") or "")[:300],
                     })
                     await self._throttled_catchup(_key)

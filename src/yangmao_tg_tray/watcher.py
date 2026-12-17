@@ -10,9 +10,8 @@ import asyncio
 import logging
 import threading
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 
-from .config import API_HASH, API_ID, Config
+from .config import API_HASH, API_ID, CN_TZ, Config, cn_now
 from .db import Database
 from .filters import classify, compile_filters
 
@@ -82,7 +81,7 @@ async def sweep_account(client, account_key: str, cfg, db: Database, user_id: in
                 s = getattr(m, "sender", None)
                 if s:
                     sender = getattr(s, "username", None) or getattr(s, "first_name", None) or ""
-                ts = m.date.isoformat() if getattr(m, "date", None) else ""
+                ts = m.date.astimezone(CN_TZ).isoformat() if getattr(m, "date", None) else ""
                 if db.insert_msg(
                     account_key, chat_id, title, m.id, sender, ts, (m.message or "")[:2000], flag
                 ):
@@ -110,7 +109,7 @@ async def sweep_account(client, account_key: str, cfg, db: Database, user_id: in
             res.errors.append(f"{target}: {e}")
 
     if user_id is not None:
-        ts = db.last_ts(account_key) or datetime.now(timezone.utc).isoformat()
+        ts = db.last_ts(account_key) or cn_now().isoformat()
         db.touch_account_activity(user_id, ts, res.new)
     return res
 
@@ -235,7 +234,7 @@ class SweepEngine:
             self._sweeping = False
 
     async def _maybe_report(self) -> str | None:
-        now = datetime.now()
+        now = cn_now()
         for t in self.report_times():
             try:
                 hh, mm = (int(x) for x in t.split(":"))

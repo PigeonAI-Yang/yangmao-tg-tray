@@ -11,6 +11,16 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+
+# Owner is in China (UTC+8, no DST since 1991) — every stored/compared/
+# displayed timestamp uses this fixed offset. Naive local time is NOT
+# used anywhere msgs.ts is involved.
+CN_TZ = timezone(timedelta(hours=8), "Asia/Shanghai")
+
+
+def cn_now() -> datetime:
+    return datetime.now(CN_TZ)
 
 # Telegram Desktop public API credentials (tdesktop ships these in-source).
 API_ID = 611335
