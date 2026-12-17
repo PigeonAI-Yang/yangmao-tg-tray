@@ -108,14 +108,12 @@ class Config:
         if not spec:
             return None
         kind = str(spec[0]).lower()
+        # telethon proxy type constants — same wire values as PySocks,
+        # no dependency on the PySocks package itself
         if kind == "socks5":
-            import socks  # PySocks constants shipped by python-socks
-
-            return (socks.SOCKS5, spec[1], int(spec[2]))
+            return (2, spec[1], int(spec[2]))
         if kind == "http":
-            import socks
-
-            return (socks.HTTP, spec[1], int(spec[2]))
+            return (3, spec[1], int(spec[2]))
         return None
 
     def account_cfg(self, session_key: str | None) -> AccountWatchCfg:

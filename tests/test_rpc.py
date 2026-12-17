@@ -1,0 +1,115 @@
+"""JSON-RPC sidecar tests — no real Telegram network."""
+
+import asyncio
+import io
+import json
+import sys
+
+import pytest
+
+from yangmao_tg_tray.rpc import RpcServer
+
+
+@pytest.fixture()
+def server(tmp_path, monkeypatch):
+    s = RpcServer(home=str(tmp_path))
+    yield s
+    s.db.close()
+
+
+def _capture(monkeypatch):
+    buf = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", buf)
+    return buf
+
+
+def _lines(buf):
+    return [json.loads(line) for line in buf.getvalue().strip().splitlines() if line.strip()]
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def test_accounts_list_empty(server, monkeypatch):
+    buf = _capture(monkeypatch)
+    out = run(server.accounts_list({}))
+    assert out == {"accounts": []}
+    assert buf.getvalue() == ""  # pure method emits nothing
+
+
+def test_dispatch_unknown_method(server, monkeypatch):
+    buf = _capture(monkeypatch)
+    run(server.handle(json.dumps({"id": 1, "method": "hack_the_planet", "params": {}})))
+    resp = _lines(buf)[0]
+    assert resp["id"] == 1 and resp["ok"] is False
+    assert "unknown method" in resp["error"]
+
+
+def test_dispatch_bad_json(server, monkeypatch):
+    buf = _capture(monkeypatch)
+    run(server.handle("not json"))
+    resp = _lines(buf)[0]
+    assert resp["ok"] is False
+
+
+def test_sweep_interval_roundtrip(server):
+    assert run(server.sweep_interval_set({"minutes": 30})) == {"interval_min": 30}
+    assert run(server.sweep_interval_set({"minutes": 999})) == {"interval_min": 60}  # clamped
+    assert server.interval_min() == 60
+
+
+def test_report_times(server):
+    run(server.report_times_set({"times": ["07:30", "21:00"]}))
+    out = run(server.report_times_get({}))
+    assert out["times"] == ["07:30", "21:00"]
+
+
+def test_proxy_roundtrip(server):
+    run(server.proxy_set({"type": "socks5", "host": "127.0.0.1", "port": 17890}))
+    out = run(server.proxy_get({}))
+    assert out == {"type": "socks5", "host": "127.0.0.1", "port": 17890}
+    run(server.proxy_set({"type": "none"}))
+    out = run(server.proxy_get({}))
+    assert out["type"] == "none"
+
+
+def test_proxy_spec_tuple(server):
+    run(server.proxy_set({"type": "socks5", "host": "127.0.0.1", "port": 17890}))
+    spec = server.proxy_spec()
+    assert spec is not None
+    assert spec[1] == "127.0.0.1" and spec[2] == 17890
+
+
+def test_watch_set_persists(server):
+    run(server.watch_set({"account": None, "groups": ["群A", "群B"]}))
+    out = run(server.watch_get({"account": None}))
+    assert out["watch"] == ["群A", "群B"]
+    import os
+
+    assert os.path.exists(server.paths.config_path)
+    with open(server.paths.config_path, encoding="utf-8") as f:
+        saved = json.load(f)
+    assert saved["watch"] == ["群A", "群B"]
+
+
+def test_watch_per_account(server):
+    run(server.watch_set({"account": "alice", "groups": ["专属群"]}))
+    assert run(server.watch_get({"account": "alice"}))["watch"] == ["专属群"]
+    # global untouched
+    assert run(server.watch_get({"account": None}))["watch"] == []
+
+
+def test_report_generate(server):
+    out = run(server.report_generate({}))
+    assert "markdown" in out and "# TG 群日报" in out["markdown"]
+    import os
+
+    assert os.path.exists(out["path"])
+
+
+def test_config_get(server):
+    out = run(server.config_get({}))
+    assert out["interval_min"] > 0
+    assert out["data_dir"]
+    assert out["proxy"]["type"] in ("none", "socks5", "http")

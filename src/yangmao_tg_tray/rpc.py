@@ -1,0 +1,425 @@
+"""JSON-RPC over stdio — the python sidecar for the Tauri shell.
+
+One JSON object per line in both directions:
+  request:      {"id": 1, "method": "accounts_list", "params": {...}}
+  response:     {"id": 1, "ok": true, "result": ...} | {"id": 1, "ok": false, "error": "..."}
+  notification: {"event": "qr_login_state", "data": {...}}   (no id)
+
+Run with python -u (unbuffered). The Tauri host spawns
+`python -u -m yangmao_tg_tray.rpc` or the frozen yangmao-tg-rpc.exe.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import queue
+import sys
+import threading
+from datetime import datetime
+
+from .accounts import register_login
+from .config import Paths, load_config
+from .db import Database
+from .digest import write_report
+from .login_qr import LoginCancelled, LoginState, qr_login
+from .watcher import new_client, sweep_account
+
+log = logging.getLogger("yangmao-tg-tray.rpc")
+
+
+def _emit(obj: dict) -> None:
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+
+
+class RpcServer:
+    def __init__(self, home: str | None = None):
+        import os
+
+        if home:
+            os.environ["YANGMAO_TG_TRAY_HOME"] = os.path.abspath(home)
+        self.paths = Paths()
+        self.paths.ensure()
+        self.cfg = load_config(self.paths)
+        self.db = Database(self.paths.db_path)
+        self._wake: asyncio.Event | None = None
+        self._sweeping = False
+        self._stop = False
+        self._digested: set[str] = set()
+        self._sweep_task: asyncio.Task | None = None
+        self._logins: dict[str, dict] = {}
+        self._login_seq = 0
+
+    # ---------- notifications ----------
+    def notify(self, event: str, data) -> None:
+        _emit({"event": event, "data": data})
+
+    # ---------- proxy helpers ----------
+    def proxy_spec(self) -> tuple | None:
+        raw = self.db.get_setting("proxy")
+        if raw:
+            try:
+                spec = json.loads(raw)
+                if spec and spec[0] != "none":
+                    kind = 2 if spec[0].lower() == "socks5" else 3  # SOCKS5 / HTTP
+                    return (kind, spec[1], int(spec[2]))
+            except Exception:
+                pass
+            return None
+        return self.cfg.proxy()
+
+    def account_cfg(self, key: str | None):
+        acfg = self.cfg.account_cfg(key)
+        db_proxy = self.proxy_spec()
+        if db_proxy is not None or self.db.get_setting("proxy"):
+            acfg.proxy = db_proxy
+        return acfg
+
+    # ---------- methods ----------
+    async def accounts_list(self, _params):
+        rows = self.db.list_accounts()
+        for r in rows:
+            r["ident"] = (
+                f"@{r['username']}" if r.get("username")
+                else f"+{r['phone']}" if r.get("phone") else str(r["user_id"])
+            )
+            r["display_name"] = r.get("first_name") or r.get("username") or r.get("phone") or str(r["user_id"])
+        return {"accounts": rows}
+
+    async def qr_login_start(self, params):
+        self._login_seq += 1
+        login_id = f"login-{self._login_seq}"
+        import secrets
+
+        session_path = f"{self.paths.accounts_dir}/pending-{secrets.token_hex(4)}.session"
+        task = asyncio.create_task(self._run_login(login_id, session_path))
+        self._logins[login_id] = {"task": task, "session_path": session_path}
+        return {"login_id": login_id}
+
+    async def _run_login(self, login_id: str, session_path: str):
+        def on_state(st: LoginState):
+            self.notify(
+                "qr_login_state",
+                {"login_id": login_id, "phase": st.phase, "url": st.url, "message": st.message},
+            )
+
+        try:
+            info = await qr_login(session_path, proxy=self.proxy_spec(), password_provider=None, on_state=on_state)
+        except Exception as e:
+            name = type(e).__name__
+            if name == "PasswordNeeded":
+                self.notify("qr_login_state", {
+                    "login_id": login_id, "phase": "password", "message": "需要两步验证密码"})
+                return  # wait for qr_login_password
+            if not isinstance(e, LoginCancelled):
+                self.notify("qr_login_state", {"login_id": login_id, "phase": "error", "message": f"{name}: {e}"})
+            return
+        # login succeeded on first pass (no 2FA)
+        import os
+        import shutil
+
+        final = f"{self.paths.accounts_dir}/{info['user_id']}.session"
+        try:
+            if os.path.exists(final):
+                os.remove(final)
+            shutil.move(session_path, final)
+        except OSError:
+            final = session_path
+        register_login(self.db, self.paths.accounts_dir, info)
+        self.notify("qr_login_state", {
+                "login_id": login_id, "phase": "done", "message": "登录成功", "account": info})
+
+    async def qr_login_password(self, params):
+        login_id = params.get("login_id", "")
+        pw = params.get("password", "")
+        rec = self._logins.get(login_id)
+        if not rec:
+            return {"error": "no such login session"}
+        if not pw:
+            return {"error": "empty password"}
+
+        async def finish():
+            def on_state(st: LoginState):
+                self.notify(
+                    "qr_login_state",
+                    {"login_id": login_id, "phase": st.phase, "url": st.url, "message": st.message},
+                )
+            try:
+                info = await qr_login(rec["session_path"], proxy=self.proxy_spec(),
+                                      password_provider=lambda: pw, on_state=on_state)
+            except Exception as e:
+                self.notify("qr_login_state", {"login_id": login_id, "phase": "error",
+                                               "message": f"{type(e).__name__}: {e}"})
+                return
+            import os
+            import shutil
+
+            final = f"{self.paths.accounts_dir}/{info['user_id']}.session"
+            try:
+                if os.path.exists(final):
+                    os.remove(final)
+                shutil.move(rec["session_path"], final)
+            except OSError:
+                final = rec["session_path"]
+            register_login(self.db, self.paths.accounts_dir, info)
+            self.notify("qr_login_state", {
+                "login_id": login_id, "phase": "done", "message": "登录成功", "account": info})
+
+        rec["task"] = asyncio.create_task(finish())
+        return {"ok": True}
+
+    async def sweep_now(self, _params):
+        if self._sweeping:
+            return {"busy": True}
+        self._sweep_task = asyncio.create_task(self._run_sweep())
+        return {"started": True}
+
+    async def sweep_status(self, _params):
+        return {"sweeping": self._sweeping, "interval_min": self.interval_min()}
+
+    async def sweep_interval_set(self, params):
+        minutes = int(params["minutes"])
+        minutes = max(5, min(60, minutes))
+        self.db.set_setting("sweep_interval_min", str(minutes))
+        if self._wake:
+            self._wake.set()
+        return {"interval_min": minutes}
+
+    def interval_min(self) -> int:
+        return int(self.db.get_setting("sweep_interval_min", str(self.cfg.sweep_interval_min)))
+
+    async def report_generate(self, _params):
+        path = write_report(self.db, self.paths.reports_dir, hours=self.cfg.report_hours)
+        with open(path, encoding="utf-8") as f:
+            body = f.read()
+        return {"path": path, "markdown": body}
+
+    async def report_times_get(self, _params):
+        raw = self.db.get_setting("report_times")
+        times = [t.strip() for t in raw.split(",") if t.strip()] if raw else self.cfg.report_times
+        return {"times": times}
+
+    async def report_times_set(self, params):
+        times = [t for t in params.get("times", []) if ":" in t][:4]
+        self.db.set_setting("report_times", ",".join(times))
+        self._digested.clear()
+        return {"times": times}
+
+    async def proxy_get(self, _params):
+        raw = self.db.get_setting("proxy")
+        if raw:
+            try:
+                spec = json.loads(raw)
+                return {"type": spec[0], "host": spec[1], "port": spec[2]}
+            except Exception:
+                pass
+        cfg = self.cfg.raw.get("proxy")
+        if cfg:
+            return {"type": cfg[0], "host": cfg[1], "port": cfg[2]}
+        return {"type": "none", "host": "", "port": 0}
+
+    async def proxy_set(self, params):
+        ptype = params.get("type", "none")
+        if ptype == "none":
+            self.db.set_setting("proxy", json.dumps(None))
+        else:
+            spec = [ptype, params.get("host", ""), int(params.get("port", 0))]
+            self.db.set_setting("proxy", json.dumps(spec))
+        return {"ok": True}
+
+    async def proxy_test(self, _params):
+        """Connectivity probe: connect an in-memory client and roundtrip the API."""
+        import time
+
+        from telethon.sessions import MemorySession
+
+        spec = self.proxy_spec()
+        client = new_client(MemorySession(), proxy=spec)
+        t0 = time.monotonic()
+        try:
+            await asyncio.wait_for(client.connect(), timeout=15)
+            ms = int((time.monotonic() - t0) * 1000)
+            dc = getattr(getattr(client, "session", None), "dc_id", None)
+            return {"ok": True, "ms": ms, "dc": dc}
+        except Exception as e:
+            return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+        finally:
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
+
+    async def watch_get(self, params):
+        key = params.get("account")
+        acfg = self.cfg.account_cfg(key)
+        return {"watch": acfg.watch}
+
+    async def watch_set(self, params):
+        key = params.get("account")
+        groups = params.get("groups", [])
+        if key:
+            self.cfg.raw.setdefault("accounts", {}).setdefault(key, {})["watch"] = groups
+        else:
+            self.cfg.raw["watch"] = groups
+        # persist to watch.json
+        out = dict(self.cfg.raw)
+        try:
+            with open(self.paths.config_path, "w", encoding="utf-8") as f:
+                json.dump(out, f, ensure_ascii=False, indent=2)
+        except OSError as e:
+            return {"error": str(e)}
+        return {"watch": groups}
+
+    async def config_get(self, _params):
+        return {
+            "data_dir": self.paths.root,
+            "interval_min": self.interval_min(),
+            "report_times": (await self.report_times_get({}))["times"],
+            "proxy": await self.proxy_get({}),
+            "sweeping": self._sweeping,
+        }
+
+    async def shutdown(self, _params):
+        self._stop = True
+        if self._wake:
+            self._wake.set()
+        asyncio.get_running_loop().call_later(0.3, asyncio.get_running_loop().stop)
+        return {"ok": True}
+
+    # ---------- sweep loop ----------
+    async def _run_sweep(self):
+        self._sweeping = True
+        self.notify("sweep_state", {"sweeping": True})
+        try:
+            results = []
+            for acc in self.db.list_accounts():
+                key = str(acc.get("username") or acc.get("phone") or acc.get("user_id"))
+                acfg = self.account_cfg(key)
+                if not acfg.watch:
+                    continue
+                client = new_client(acc["session_path"], proxy=acfg.proxy)
+                try:
+                    await client.connect()
+                    if not await client.is_user_authorized():
+                        results.append({"account": key, "error": "session not authorized"})
+                        continue
+                    r = await sweep_account(client, key, acfg, self.db, user_id=acc["user_id"])
+                    results.append({"account": key, "scanned": r.scanned, "new": r.new,
+                                    "alerts": r.alerts, "errors": r.errors})
+                except Exception as e:
+                    results.append({"account": key, "error": str(e)})
+                finally:
+                    try:
+                        await client.disconnect()
+                    except Exception:
+                        pass
+            self.db.reset_new_today_if_new_day()
+            self.notify("sweep_done", {"results": results})
+        finally:
+            self._sweeping = False
+            self.notify("sweep_state", {"sweeping": False})
+
+    async def _loop(self):
+        self._wake = asyncio.Event()
+        while not self._stop:
+            if not self._sweeping:
+                try:
+                    await self._run_sweep()
+                except Exception:
+                    log.exception("sweep round failed")
+            now = datetime.now()
+            for t in (await self.report_times_get({}))["times"]:
+                try:
+                    hh, mm = (int(x) for x in t.split(":"))
+                except ValueError:
+                    continue
+                if now.hour > hh or (now.hour == hh and now.minute >= mm):
+                    tag = f"{now:%Y-%m-%d} {t}"
+                    if tag not in self._digested:
+                        self._digested.add(tag)
+                        path = write_report(self.db, self.paths.reports_dir, hours=self.cfg.report_hours)
+                        self.notify("report_ready", {"path": path})
+            self._wake.clear()
+            try:
+                await asyncio.wait_for(self._wake.wait(), timeout=self.interval_min() * 60)
+            except TimeoutError:
+                pass
+
+    # ---------- dispatch ----------
+    METHODS = {
+        "accounts_list", "qr_login_start", "qr_login_password",
+        "sweep_now", "sweep_status", "sweep_interval_set",
+        "report_generate", "report_times_get", "report_times_set",
+        "proxy_get", "proxy_set", "proxy_test",
+        "watch_get", "watch_set", "config_get", "shutdown",
+    }
+
+    async def handle(self, line: str) -> None:
+        try:
+            req = json.loads(line)
+            method = req.get("method", "")
+            rid = req.get("id")
+            params = req.get("params") or {}
+        except json.JSONDecodeError:
+            _emit({"id": None, "ok": False, "error": "bad json"})
+            return
+        fn = getattr(self, method, None)
+        if method not in self.METHODS or fn is None:
+            _emit({"id": rid, "ok": False, "error": f"unknown method: {method}"})
+            return
+        try:
+            result = await fn(params)
+            _emit({"id": rid, "ok": True, "result": result})
+        except Exception as e:
+            log.exception("rpc method %s", method)
+            _emit({"id": rid, "ok": False, "error": f"{type(e).__name__}: {e}"})
+
+
+def _stdin_thread(lines: queue.Queue[str | None]) -> None:
+    """Blocking stdin reader — daemon thread, EOF pushes None."""
+    try:
+        for raw in sys.stdin:
+            lines.put(raw.strip())
+    except Exception:
+        pass
+    lines.put(None)
+
+
+async def amain(home: str | None = None) -> None:
+    logging.basicConfig(level=logging.WARNING, stream=sys.stderr,
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    server = RpcServer(home)
+    _emit({"event": "sidecar_ready", "data": {"version": "0.2.0", "data_dir": server.paths.root}})
+
+    lines: queue.Queue[str | None] = queue.Queue()
+    threading.Thread(target=_stdin_thread, args=(lines,), daemon=True).start()
+
+    sweep_loop = asyncio.create_task(server._loop())  # noqa: SLF001
+    try:
+        while True:
+            line = await asyncio.get_running_loop().run_in_executor(None, lines.get)
+            if line is None:  # EOF — host closed stdin
+                break
+            if line:
+                asyncio.create_task(server.handle(line))
+    finally:
+        server._stop = True
+        if server._wake:
+            server._wake.set()
+        sweep_loop.cancel()
+
+
+def main() -> None:
+    home = None
+    if len(sys.argv) > 1 and sys.argv[1] == "--home":
+        home = sys.argv[2] if len(sys.argv) > 2 else None
+    try:
+        asyncio.run(amain(home))
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

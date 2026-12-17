@@ -1,0 +1,46 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+body {
+  @apply bg-ink-950 text-zinc-200 antialiased;
+  font-feature-settings: 'cv02', 'cv03';
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-thumb {
+  @apply bg-ink-600 rounded-full;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+@layer components {
+  .card {
+    @apply bg-ink-850 border border-ink-700/60 rounded-xl;
+  }
+  .btn {
+    @apply px-3 py-1.5 rounded-lg text-sm font-medium transition-colors
+           bg-ink-700/70 hover:bg-ink-600 text-zinc-200 border border-ink-600/50;
+  }
+  .btn-primary {
+    @apply btn bg-accent hover:bg-accent-bright text-white border-accent/60;
+  }
+  .btn-ghost {
+    @apply px-3 py-1.5 rounded-lg text-sm text-zinc-400 hover:text-zinc-100 hover:bg-ink-700/50 transition-colors;
+  }
+  .input {
+    @apply bg-ink-800 border border-ink-600 rounded-lg px-3 py-1.5 text-sm text-zinc-100
+           placeholder-zinc-500 focus:outline-none focus:border-accent/70;
+  }
+  .label {
+    @apply text-xs uppercase tracking-wider text-zinc-500 font-medium;
+  }
+}

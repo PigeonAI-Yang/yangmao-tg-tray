@@ -1,0 +1,48 @@
+export interface Account {
+  user_id: number
+  session_path: string
+  phone: string | null
+  username: string | null
+  first_name: string | null
+  login_at: string | null
+  last_msg_at: string | null
+  new_today: number
+  ident: string
+  display_name: string
+}
+
+export interface QrLoginState {
+  login_id: string
+  phase: 'qr' | 'expired' | 'password' | 'done' | 'error'
+  url?: string
+  message?: string
+  account?: {
+    user_id: number
+    username: string | null
+    phone: string | null
+    first_name: string | null
+  }
+}
+
+export interface SweepResult {
+  account: string
+  scanned?: number
+  new?: number
+  alerts?: number
+  errors?: string[]
+  error?: string
+}
+
+export interface ProxyConfig {
+  type: 'none' | 'socks5' | 'http'
+  host: string
+  port: number
+}
+
+export interface AppConfig {
+  data_dir: string
+  interval_min: number
+  report_times: string[]
+  proxy: ProxyConfig
+  sweeping: boolean
+}
