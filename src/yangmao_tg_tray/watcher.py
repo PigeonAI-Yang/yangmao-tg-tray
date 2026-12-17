@@ -48,8 +48,13 @@ class SweepResult:
     errors: list[str] = field(default_factory=list)
 
 
-async def sweep_account(client, account_key: str, cfg, db: Database, user_id: int | None = None) -> SweepResult:
-    """One incremental sweep of a single account. Client must be connected."""
+async def sweep_account(client, account_key: str, cfg, db: Database, user_id: int | None = None,
+                         on_msg=None) -> SweepResult:
+    """One incremental sweep of a single account. Client must be connected.
+
+    on_msg(msg_dict) is called for every newly-inserted message — the rpc
+    layer uses it to stream live events without touching telethon types.
+    """
     res = SweepResult(account=account_key)
     alert_re, spam_re = compile_filters(cfg.alert_regex, cfg.spam_regex)
     dialogs = await client.get_dialogs(limit=cfg.dialog_limit)
@@ -84,6 +89,17 @@ async def sweep_account(client, account_key: str, cfg, db: Database, user_id: in
                     count += 1
                     if flag:
                         res.alerts += 1
+                    if on_msg is not None:
+                        on_msg({
+                            "account": account_key,
+                            "chat_id": chat_id,
+                            "chat_title": title,
+                            "msg_id": m.id,
+                            "sender": sender,
+                            "ts": ts,
+                            "text": (m.message or "")[:300],
+                            "alert": flag,
+                        })
                 if m.id > top_id:
                     top_id = m.id
                 res.scanned += 1

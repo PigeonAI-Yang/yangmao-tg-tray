@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
 import { onSidecarEvent, rpc } from './rpc'
-import type { Account, QrLoginState, SweepResult } from './types'
+import type { Account, FeedMessage, QrLoginState, SweepResult } from './types'
 import Sidebar from './components/Sidebar'
 import AccountDetail from './components/AccountDetail'
+import FeedTab from './components/FeedTab'
 import QrLoginModal from './components/QrLoginModal'
 import SettingsModal from './components/SettingsModal'
 import TopBar from './components/TopBar'
@@ -16,12 +17,35 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [qrState, setQrState] = useState<QrLoginState | null>(null)
   const [toast, setToast] = useState<string | null>(null)
+  const [tab, setTab] = useState<'feed' | 'detail'>('feed')
+  const [feed, setFeed] = useState<FeedMessage[]>([])
+  const [feedRetention, setFeedRetention] = useState(200)
 
   const refreshAccounts = useCallback(async () => {
     const res = await rpc<{ accounts: Account[] }>('accounts_list')
     setAccounts(res.accounts)
     setSelected((cur) => cur ?? res.accounts[0]?.user_id ?? null)
   }, [])
+
+  // seed the stream with recent history once
+  useEffect(() => {
+    rpc<{ messages: FeedMessage[]; feed_retention?: number }>('messages_recent', {
+      hours: 6,
+      limit: 200,
+    })
+      .then((r) => {
+        // backend returns newest-first; feed shows newest at top
+        setFeed(r.messages.slice(0, 200))
+      })
+      .catch(() => undefined)
+    rpc<{ feed_retention: number }>('config_get')
+      .then((c) => setFeedRetention(c.feed_retention))
+      .catch(() => undefined)
+  }, [])
+
+  function pushFeed(m: FeedMessage) {
+    setFeed((prev) => [m, ...prev].slice(0, feedRetention))
+  }
 
   useEffect(() => {
     refreshAccounts().catch(() => undefined)
@@ -42,6 +66,18 @@ export default function App() {
         }
       } else if (ev.event === 'sweep_state') {
         setSweeping((ev.data as { sweeping: boolean }).sweeping)
+      } else if (ev.event === 'new_message') {
+        pushFeed(ev.data as FeedMessage)
+      } else if (ev.event === 'sweep_batch') {
+        const b = ev.data as { total: number; alerts: number }
+        flash(`批量入库 ${b.total} 条（告警 ${b.alerts}）— 拉取最近消息刷新`)
+        rpc<{ messages: FeedMessage[] }>('messages_recent', { hours: 1, limit: 50 })
+          .then((r) => setFeed((prev) => {
+            const seen = new Set(prev.map((p) => `${p.account}-${p.chat_id}-${p.msg_id}`))
+            const fresh = r.messages.filter((m) => !seen.has(`${m.account}-${m.chat_id}-${m.msg_id}`))
+            return [...fresh, ...prev].slice(0, feedRetention)
+          }))
+          .catch(() => undefined)
       } else if (ev.event === 'sweep_done') {
         const results = (ev.data as { results: SweepResult[] }).results
         const total = results.reduce((n, r) => n + (r.new ?? 0), 0)
@@ -93,9 +129,31 @@ export default function App() {
             setQrOpen(true)
           }}
         />
-        <main className="min-w-0 flex-1 overflow-y-auto p-6">
-          {account ? (
-            <AccountDetail account={account} />
+        <main className="flex min-w-0 flex-1 flex-col overflow-hidden p-4">
+          <div className="mb-3 flex gap-1">
+            <button
+              onClick={() => setTab('feed')}
+              className={`rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
+                tab === 'feed' ? 'bg-accent/20 text-accent-bright' : 'text-zinc-500 hover:text-zinc-200'
+              }`}
+            >
+              消息流
+            </button>
+            <button
+              onClick={() => setTab('detail')}
+              className={`rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
+                tab === 'detail' ? 'bg-accent/20 text-accent-bright' : 'text-zinc-500 hover:text-zinc-200'
+              }`}
+            >
+              账号详情
+            </button>
+          </div>
+          {tab === 'feed' ? (
+            <FeedTab messages={feed} onClear={() => setFeed([])} retention={feedRetention} />
+          ) : account ? (
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              <AccountDetail account={account} />
+            </div>
           ) : (
             <div className="flex h-full items-center justify-center text-zinc-500">
               <div className="text-center">

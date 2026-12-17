@@ -292,6 +292,25 @@ class RpcServer:
             return {"error": str(e)}
         return {"watch": groups}
 
+    async def messages_recent(self, params):
+        hours = int(params.get("hours", 6))
+        limit = int(params.get("limit", self.feed_retention()))
+        limit = max(20, min(1000, limit))
+        rows = self.db.messages_recent(hours=hours, limit=limit)
+        titles = self.db.chat_titles()
+        return {"messages": rows, "chat_titles": titles}
+
+    def feed_retention(self) -> int:
+        try:
+            return int(self.db.get_setting("feed_retention", "200"))
+        except ValueError:
+            return 200
+
+    async def feed_retention_set(self, params):
+        n = max(20, min(1000, int(params.get("count", 200))))
+        self.db.set_setting("feed_retention", str(n))
+        return {"feed_retention": n}
+
     async def config_get(self, _params):
         return {
             "data_dir": self.paths.root,
@@ -299,6 +318,7 @@ class RpcServer:
             "report_times": (await self.report_times_get({}))["times"],
             "proxy": await self.proxy_get({}),
             "sweeping": self._sweeping,
+            "feed_retention": self.feed_retention(),
         }
 
     async def shutdown(self, _params):
@@ -314,6 +334,11 @@ class RpcServer:
         self.notify("sweep_state", {"sweeping": True})
         try:
             results = []
+            collected: list[dict] = []
+            # debounce: first sweep (or any big backlog) emits one batch
+            # summary, not hundreds of webview events; small increments
+            # stream per-message.
+            PER_MSG_LIMIT = 20
             for acc in self.db.list_accounts():
                 key = str(acc.get("username") or acc.get("phone") or acc.get("user_id"))
                 acfg = self.account_cfg(key)
@@ -325,7 +350,10 @@ class RpcServer:
                     if not await client.is_user_authorized():
                         results.append({"account": key, "error": "session not authorized"})
                         continue
-                    r = await sweep_account(client, key, acfg, self.db, user_id=acc["user_id"])
+                    r = await sweep_account(
+                        client, key, acfg, self.db, user_id=acc["user_id"],
+                        on_msg=collected.append,
+                    )
                     results.append({"account": key, "scanned": r.scanned, "new": r.new,
                                     "alerts": r.alerts, "errors": r.errors})
                 except Exception as e:
@@ -336,6 +364,19 @@ class RpcServer:
                     except Exception:
                         pass
             self.db.reset_new_today_if_new_day()
+            if collected:
+                if len(collected) <= PER_MSG_LIMIT:
+                    for m in collected:
+                        self.notify("new_message", m)
+                else:
+                    per_account: dict[str, int] = {}
+                    for m in collected:
+                        per_account[m["account"]] = per_account.get(m["account"], 0) + 1
+                    self.notify("sweep_batch", {
+                        "total": len(collected),
+                        "alerts": sum(1 for m in collected if m.get("alert")),
+                        "per_account": per_account,
+                    })
             self.notify("sweep_done", {"results": results})
         finally:
             self._sweeping = False
@@ -374,6 +415,7 @@ class RpcServer:
         "report_generate", "report_times_get", "report_times_set",
         "proxy_get", "proxy_set", "proxy_test",
         "watch_get", "watch_set", "config_get", "shutdown",
+        "messages_recent", "feed_retention_set",
     }
 
     async def handle(self, line: str) -> None:
@@ -411,7 +453,7 @@ async def amain(home: str | None = None) -> None:
     logging.basicConfig(level=logging.WARNING, stream=sys.stderr,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     server = RpcServer(home)
-    _emit({"event": "sidecar_ready", "data": {"version": "0.2.2", "data_dir": server.paths.root}})
+    _emit({"event": "sidecar_ready", "data": {"version": "0.2.3", "data_dir": server.paths.root}})
 
     lines: queue.Queue[str | None] = queue.Queue()
     threading.Thread(target=_stdin_thread, args=(lines,), daemon=True).start()

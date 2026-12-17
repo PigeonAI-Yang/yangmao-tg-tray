@@ -19,6 +19,7 @@ export default function SettingsModal({
   const [intervalMin, setIntervalMin] = useState(15)
   const [time1, setTime1] = useState('08:00')
   const [time2, setTime2] = useState('20:00')
+  const [feedRetention, setFeedRetention] = useState(200)
 
   useEffect(() => {
     rpc<AppConfig>('config_get')
@@ -30,6 +31,7 @@ export default function SettingsModal({
         setIntervalMin(c.interval_min)
         setTime1(c.report_times[0] ?? '08:00')
         setTime2(c.report_times[1] ?? '20:00')
+        setFeedRetention(c.feed_retention ?? 200)
       })
       .catch(() => undefined)
   }, [])
@@ -57,6 +59,7 @@ export default function SettingsModal({
       rpc('proxy_set', { type: proxyType, host, port: Number(port) || 0 }),
       rpc('sweep_interval_set', { minutes: intervalMin }),
       rpc('report_times_set', { times: [time1, time2] }),
+      rpc('feed_retention_set', { count: feedRetention }),
     ]).catch(() => undefined)
     onSaved()
     onClose()
@@ -136,6 +139,19 @@ export default function SettingsModal({
             <input type="time" className="input" value={time1} onChange={(e) => setTime1(e.target.value)} />
             <input type="time" className="input" value={time2} onChange={(e) => setTime2(e.target.value)} />
           </div>
+        </section>
+
+        <section className="mt-6">
+          <div className="label">消息流保留条数 — {feedRetention}</div>
+          <input
+            type="range"
+            min={50}
+            max={500}
+            step={50}
+            value={feedRetention}
+            onChange={(e) => setFeedRetention(Number(e.target.value))}
+            className="mt-2 w-full accent-accent"
+          />
         </section>
 
         <section className="mt-6">
