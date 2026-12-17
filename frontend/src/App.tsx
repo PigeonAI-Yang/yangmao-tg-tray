@@ -8,6 +8,9 @@ import ReportTab from './components/ReportTab'
 import QrLoginModal from './components/QrLoginModal'
 import SettingsModal from './components/SettingsModal'
 import TopBar from './components/TopBar'
+import SegmentedControl from './components/ui/SegmentedControl'
+
+type Tab = 'feed' | 'detail' | 'report'
 
 export default function App() {
   const [accounts, setAccounts] = useState<Account[]>([])
@@ -18,7 +21,7 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [qrState, setQrState] = useState<QrLoginState | null>(null)
   const [toast, setToast] = useState<string | null>(null)
-  const [tab, setTab] = useState<'feed' | 'detail' | 'report'>('feed')
+  const [tab, setTab] = useState<Tab>('feed')
   const [reportFocus, setReportFocus] = useState<string | null>(null)
   const [feed, setFeed] = useState<FeedMessage[]>([])
   const [feedRetention, setFeedRetention] = useState(200)
@@ -106,64 +109,53 @@ export default function App() {
   const account = accounts.find((a) => a.user_id === selected) ?? null
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden">
-      <TopBar
-        sweeping={sweeping}
-        intervalMin={intervalMin}
-        onSweepNow={() => {
-          setSweeping(true)  // optimistic — cleared by sweep_state/sweep_done events
-          rpc('sweep_now').catch(() => setSweeping(false))
+    <div className="flex h-screen overflow-hidden">
+      <Sidebar
+        accounts={accounts}
+        selected={selected}
+        onSelect={(id) => {
+          setSelected(id)
+          if (tab === 'feed') setTab('detail')
         }}
-        onReport={() => {
-          // generate + land on the report tab showing the fresh file
-          rpc<{ path: string; markdown: string }>('report_generate')
-            .then((r) => {
-              const name = r.path.split(/[\\/]/).pop() ?? 'latest.md'
-              setTab('report')
-              setReportFocus(name)
-              flash('日报已生成')
-            })
-            .catch((e) => flash(`日报失败：${e.message}`))
+        onAdd={() => {
+          setQrState(null)
+          setQrOpen(true)
         }}
-        onOpenSettings={() => setSettingsOpen(true)}
       />
 
-      <div className="flex min-h-0 flex-1">
-        <Sidebar
-          accounts={accounts}
-          selected={selected}
-          onSelect={setSelected}
-          onAdd={() => {
-            setQrState(null)
-            setQrOpen(true)
+      <div className="flex min-w-0 flex-1 flex-col">
+        <TopBar
+          sweeping={sweeping}
+          intervalMin={intervalMin}
+          onSweepNow={() => {
+            setSweeping(true) // optimistic — cleared by sweep_state/sweep_done events
+            rpc('sweep_now').catch(() => setSweeping(false))
           }}
+          onReport={() => {
+            // generate + land on the report tab showing the fresh file
+            rpc<{ path: string; markdown: string }>('report_generate')
+              .then((r) => {
+                const name = r.path.split(/[\\/]/).pop() ?? 'latest.md'
+                setTab('report')
+                setReportFocus(name)
+                flash('日报已生成')
+              })
+              .catch((e) => flash(`日报失败：${e.message}`))
+          }}
+          onOpenSettings={() => setSettingsOpen(true)}
         />
-        <main className="flex min-w-0 flex-1 flex-col overflow-hidden p-4">
-          <div className="mb-3 flex gap-1">
-            <button
-              onClick={() => setTab('feed')}
-              className={`rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
-                tab === 'feed' ? 'bg-accent/20 text-accent-bright' : 'text-zinc-500 hover:text-zinc-200'
-              }`}
-            >
-              消息流
-            </button>
-            <button
-              onClick={() => setTab('detail')}
-              className={`rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
-                tab === 'detail' ? 'bg-accent/20 text-accent-bright' : 'text-zinc-500 hover:text-zinc-200'
-              }`}
-            >
-              账号详情
-            </button>
-            <button
-              onClick={() => setTab('report')}
-              className={`rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
-                tab === 'report' ? 'bg-accent/20 text-accent-bright' : 'text-zinc-500 hover:text-zinc-200'
-              }`}
-            >
-              日报
-            </button>
+
+        <main className="flex min-h-0 flex-1 flex-col overflow-hidden px-4 pb-4 pt-3">
+          <div className="mb-3">
+            <SegmentedControl<Tab>
+              items={[
+                { key: 'feed', label: '消息流' },
+                { key: 'detail', label: '账号详情' },
+                { key: 'report', label: '日报' },
+              ]}
+              value={tab}
+              onChange={setTab}
+            />
           </div>
           {tab === 'feed' ? (
             <FeedTab messages={feed} onClear={() => setFeed([])} retention={feedRetention} />
@@ -174,10 +166,13 @@ export default function App() {
               <AccountDetail account={account} />
             </div>
           ) : (
-            <div className="flex h-full items-center justify-center text-zinc-500">
-              <div className="text-center">
-                <div className="text-lg">还没有账号</div>
-                <div className="mt-1 text-sm">点左下角「+ 添加账号」扫码登录</div>
+            <div className="flex h-full items-center justify-center">
+              <div className="rise-in text-center">
+                <svg width="52" height="52" viewBox="0 0 20 20" className="mx-auto text-[#55555f]" fill="currentColor" aria-hidden="true">
+                  <path d="M10 2a8 8 0 1 0 7.7 10.3c.2-.8-.4-1.5-1.2-1.5-.6 0-1.1.4-1.3 1A5.5 5.5 0 1 1 10 4.5c1.7 0 3.2.8 4.2 2H13a1.3 1.3 0 0 0 0 2.6h4.9c.7 0 1.3-.6 1.3-1.3V3a1.3 1.3 0 0 0-2.6 0v1.3A8 8 0 0 0 10 2z" />
+                </svg>
+                <div className="mt-3 text-[15px] font-semibold text-label-primary">还没有账号</div>
+                <div className="mt-1 text-[13px] text-label-secondary">点侧栏底部「添加账号」扫码登录</div>
               </div>
             </div>
           )}
@@ -203,7 +198,14 @@ export default function App() {
       )}
 
       {toast && (
-        <div className="fixed bottom-5 right-5 rounded-lg border border-ink-600 bg-ink-800 px-4 py-2.5 text-sm shadow-xl">
+        <div
+          className="vibrancy fixed bottom-5 right-5 z-50 rounded-full border hairline px-4 py-2 text-[13px] text-label-primary"
+          style={{
+            background: 'rgba(44,44,52,0.8)',
+            boxShadow: '0 12px 32px rgba(0,0,0,0.45), 0 0 0 0.5px rgba(255,255,255,0.08)',
+            animation: 'mac-rise 220ms cubic-bezier(0.25,0.1,0.25,1) backwards',
+          }}
+        >
           {toast}
         </div>
       )}

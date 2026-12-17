@@ -1,3 +1,13 @@
+import { GlyphDoc, GlyphGear, GlyphSweep } from './ui/glyphs'
+
+function ToolbarIcon({ children }: { children: React.ReactNode }) {
+  return (
+    <svg width="13" height="13" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+      {children}
+    </svg>
+  )
+}
+
 export default function TopBar({
   sweeping,
   intervalMin,
@@ -12,31 +22,62 @@ export default function TopBar({
   onOpenSettings: () => void
 }) {
   return (
-    <header className="flex h-13 items-center gap-2 border-b border-ink-700/60 bg-ink-900 px-4 py-2.5">
-      <div className="flex items-center gap-2.5">
-        <img src="/sheep.png" alt="" className="h-7 w-7 rounded-md" onError={(e) => ((e.target as HTMLImageElement).style.display = 'none')} />
-        <span className="text-sm font-semibold tracking-wide">yangmao-tg-tray</span>
+    <header
+      className="vibrancy flex h-[52px] items-center gap-2.5 border-b hairline px-4"
+      style={{ background: 'rgba(34,34,41,0.55)' }}
+    >
+      <div className="flex items-center gap-2.5" data-tauri-drag-region>
+        <img
+          src="/sheep.png"
+          alt=""
+          className="h-6 w-6 rounded-[7px]"
+          style={{ boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.2), 0 1px 2px rgba(0,0,0,0.3)' }}
+          onError={(e) => ((e.target as HTMLImageElement).style.display = 'none')}
+        />
+        <span className="text-[13px] font-semibold tracking-tight text-label-primary">
+          yangmao-tg-tray
+        </span>
       </div>
-      <div className="mx-3 h-5 w-px bg-ink-600" />
-      <div className="flex items-center gap-2 text-xs text-zinc-400">
-        <span className={`inline-block h-2 w-2 rounded-full ${sweeping ? 'animate-pulse bg-warn' : 'bg-ok'}`} />
-        {sweeping ? '巡扫中…' : `待机 · 每 ${intervalMin} 分钟`}
-      </div>
-      <div className="flex-1" />
-      <button
-        className="btn disabled:cursor-not-allowed disabled:opacity-50"
-        onClick={onSweepNow}
-        disabled={sweeping}
+
+      <div className="h-5 w-px shrink-0" style={{ background: 'rgba(255,255,255,0.1)' }} />
+
+      {/* status — macOS toolbar capsule */}
+      <div
+        className="flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[12px]"
+        style={{ background: 'rgba(120,120,128,0.16)', boxShadow: 'inset 0 0 0 0.5px rgba(255,255,255,0.05)' }}
       >
-        {sweeping ? '巡扫中…' : '立即巡扫'}
+        <span
+          className={`inline-block h-1.5 w-1.5 rounded-full ${
+            sweeping ? 'animate-pulse bg-mac-orange' : 'bg-mac-green'
+          }`}
+        />
+        <span className="text-label-secondary">
+          {sweeping ? '巡扫中…' : `待机 · 每 ${intervalMin} 分钟`}
+        </span>
+      </div>
+
+      <div className="min-w-2 flex-1" data-tauri-drag-region />
+
+      <button className="btn focus-mac text-[12.5px]" onClick={onSweepNow}>
+        <ToolbarIcon>
+          <GlyphSweep />
+        </ToolbarIcon>
+        立即巡扫
       </button>
-      <button className="btn" onClick={onReport}>
+      <button className="btn focus-mac text-[12.5px]" onClick={onReport}>
+        <ToolbarIcon>
+          <GlyphDoc />
+        </ToolbarIcon>
         日报
       </button>
-      <button className="btn-ghost" onClick={onOpenSettings} title="设置">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-          <circle cx="12" cy="12" r="3" />
-          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+      <button
+        className="focus-mac grid h-[30px] w-[30px] place-items-center rounded-full text-label-secondary transition-colors duration-150 ease-mac-out hover:bg-white/[0.09] hover:text-label-primary"
+        onClick={onOpenSettings}
+        title="设置"
+        aria-label="设置"
+      >
+        <svg width="15" height="15" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+          <GlyphGear />
         </svg>
       </button>
     </header>

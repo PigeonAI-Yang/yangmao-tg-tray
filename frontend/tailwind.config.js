@@ -4,26 +4,50 @@ export default {
   theme: {
     extend: {
       colors: {
-        ink: {
-          950: '#0b0d10',
-          900: '#101318',
-          850: '#151a21',
-          800: '#1a2029',
-          700: '#242c38',
-          600: '#323d4d',
+        // macOS dark system palette
+        mac: {
+          blue: '#0A84FF',
+          bluebright: '#6DA9FF',
+          selectblue: '#0065D0',
+          red: '#FF453A',
+          redtext: '#FF6961',
+          green: '#30D158',
+          orange: '#FF9F0A',
+          yellow: '#FFD60A',
+          purple: '#BF5AF2',
+          pink: '#FF375F',
+          teal: '#64D2FF',
+          indigo: '#7D7AFF',
+          gray: '#98989F',
         },
-        accent: {
-          DEFAULT: '#5b8dd9',
-          bright: '#7aa5e8',
-          dim: '#3a5a8c',
+        // label hierarchy (dark)
+        label: {
+          primary: '#F2F2F7',
+          secondary: '#ABABB5',
+          tertiary: '#8F8F9A',
         },
-        ok: '#4ec98e',
-        warn: '#e8b450',
-        bad: '#e86a6a',
       },
       fontFamily: {
-        sans: ['"Segoe UI"', '"PingFang SC"', '"Microsoft YaHei"', 'system-ui', 'sans-serif'],
-        mono: ['"Cascadia Code"', 'Consolas', 'monospace'],
+        sans: [
+          '-apple-system',
+          'BlinkMacSystemFont',
+          '"SF Pro Text"',
+          '"SF Pro Display"',
+          '"Segoe UI Variable"',
+          '"Segoe UI"',
+          '"Inter Variable"',
+          'Inter',
+          'system-ui',
+          '"PingFang SC"',
+          '"Microsoft YaHei"',
+          '"Noto Sans SC"',
+          'sans-serif',
+        ],
+        mono: ['"SF Mono"', 'ui-monospace', '"Cascadia Code"', 'Consolas', 'monospace'],
+      },
+      transitionTimingFunction: {
+        'mac-out': 'cubic-bezier(0.25, 0.1, 0.25, 1)',
+        'mac-spring': 'cubic-bezier(0.34, 1.4, 0.44, 1)',
       },
     },
   },
