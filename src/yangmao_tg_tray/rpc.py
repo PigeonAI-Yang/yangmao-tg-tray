@@ -95,15 +95,25 @@ class RpcServer:
 
         session_path = f"{self.paths.accounts_dir}/pending-{secrets.token_hex(4)}.session"
         task = asyncio.create_task(self._run_login(login_id, session_path))
-        self._logins[login_id] = {"task": task, "session_path": session_path}
-        return {"login_id": login_id}
+        self._logins[login_id] = {"task": task, "session_path": session_path, "state": None}
+        # give the login task a beat so the first qr state is usually ready
+        # before the response — the frontend can then render immediately
+        # instead of racing the async notification.
+        await asyncio.sleep(0)
+        for _ in range(40):
+            st = self._logins[login_id].get("state")
+            if st and st.get("url"):
+                return {"login_id": login_id, "state": st}
+            await asyncio.sleep(0.25)
+        return {"login_id": login_id, "state": self._logins[login_id].get("state")}
 
     async def _run_login(self, login_id: str, session_path: str):
         def on_state(st: LoginState):
-            self.notify(
-                "qr_login_state",
-                {"login_id": login_id, "phase": st.phase, "url": st.url, "message": st.message},
-            )
+            rec = self._logins.get(login_id)
+            payload = {"login_id": login_id, "phase": st.phase, "url": st.url, "message": st.message}
+            if rec is not None:
+                rec["state"] = payload
+            self.notify("qr_login_state", payload)
 
         try:
             info = await qr_login(session_path, proxy=self.proxy_spec(), password_provider=None, on_state=on_state)
@@ -391,7 +401,7 @@ async def amain(home: str | None = None) -> None:
     logging.basicConfig(level=logging.WARNING, stream=sys.stderr,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     server = RpcServer(home)
-    _emit({"event": "sidecar_ready", "data": {"version": "0.2.0", "data_dir": server.paths.root}})
+    _emit({"event": "sidecar_ready", "data": {"version": "0.2.1", "data_dir": server.paths.root}})
 
     lines: queue.Queue[str | None] = queue.Queue()
     threading.Thread(target=_stdin_thread, args=(lines,), daemon=True).start()

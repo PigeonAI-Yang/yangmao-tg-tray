@@ -25,7 +25,7 @@ A Windows system-tray companion that manages multiple Telegram accounts of your 
 
 ## 安装（用户）
 
-Release 页下载 `yangmao-tg-tray_0.2.0_x64_en-US.msi` 或 nsis 安装包，装完直接运行。不需要装 Python 或 Node。
+Release 页下载 `yangmao-tg-tray_0.2.1_x64_en-US.msi` 或 nsis 安装包，装完直接运行。不需要装 Python 或 Node。
 
 ## 开发
 

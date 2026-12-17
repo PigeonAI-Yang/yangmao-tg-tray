@@ -21,27 +21,39 @@ export default function QrLoginModal({
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [password, setPassword] = useState('')
   const [loginId, setLoginId] = useState<string | null>(null)
+  const [inlineState, setInlineState] = useState<QrLoginState | null>(null)
   const started = useRef(false)
 
   useEffect(() => {
     if (started.current) return
     started.current = true
-    rpc<{ login_id: string }>('qr_login_start')
-      .then((r) => setLoginId(r.login_id))
+    rpc<{ login_id: string; state?: QrLoginState | null }>('qr_login_start')
+      .then((r) => {
+        setLoginId(r.login_id)
+        // backend v0.2.1+ replies with the first qr state inline — this
+        // closes the race where the login_state event fired before the
+        // modal's listener was attached. older backends emit the event
+        // instead, which the App-level listener still picks up.
+        if (r.state && r.state.url) {
+          setInlineState(r.state)
+        }
+      })
       .catch(() => undefined)
   }, [])
 
+  const effective = state ?? inlineState
+
   useEffect(() => {
-    if (state?.phase === 'qr' && state.url && canvasRef.current) {
-      QRCode.toCanvas(canvasRef.current, state.url, {
+    if (effective?.phase === 'qr' && effective.url && canvasRef.current) {
+      QRCode.toCanvas(canvasRef.current, effective.url, {
         width: 260,
         margin: 1,
         color: { dark: '#0b0d10', light: '#ffffff' },
       }).catch(() => undefined)
     }
-  }, [state?.phase, state?.url, state])
+  }, [effective?.phase, effective?.url, effective])
 
-  const phase = state?.phase ?? 'qr'
+  const phase = effective?.phase ?? 'qr'
   const done = phase === 'done'
 
   function submitPassword() {
@@ -66,7 +78,7 @@ export default function QrLoginModal({
         </div>
 
         <div className="mt-4 text-center text-sm text-zinc-400">
-          {state?.message || PHASE_TEXT[phase]}
+          {effective?.message || PHASE_TEXT[phase]}
         </div>
 
         {phase === 'password' && (
