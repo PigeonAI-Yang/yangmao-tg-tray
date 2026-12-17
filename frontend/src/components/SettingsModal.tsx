@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { rpc } from '../rpc'
-import type { AppConfig } from '../types'
+import type { Account, AppConfig } from '../types'
 
 export default function SettingsModal({
   onClose,
@@ -20,6 +20,12 @@ export default function SettingsModal({
   const [time1, setTime1] = useState('08:00')
   const [time2, setTime2] = useState('20:00')
   const [feedRetention, setFeedRetention] = useState(200)
+  // batch join: group links x selected accounts
+  const [accounts, setAccounts] = useState<Account[]>([])
+  const [joinLinks, setJoinLinks] = useState('')
+  const [joinSelected, setJoinSelected] = useState<Set<number>>(new Set())
+  const [joinBusy, setJoinBusy] = useState(false)
+  const [joinResults, setJoinResults] = useState<Record<string, Record<string, string> | { error: string }> | null>(null)
 
   useEffect(() => {
     rpc<AppConfig>('config_get')
@@ -34,7 +40,39 @@ export default function SettingsModal({
         setFeedRetention(c.feed_retention ?? 200)
       })
       .catch(() => undefined)
+    rpc<{ accounts: Account[] }>('accounts_list')
+      .then((r) => setAccounts(r.accounts))
+      .catch(() => undefined)
   }, [])
+
+  function toggleJoinAccount(uid: number) {
+    setJoinSelected((prev) => {
+      const next = new Set(prev)
+      if (next.has(uid)) next.delete(uid)
+      else next.add(uid)
+      return next
+    })
+  }
+
+  async function runBatchJoin() {
+    const links = joinLinks
+      .split('\n')
+      .map((s) => s.trim())
+      .filter(Boolean)
+    if (!links.length || joinSelected.size === 0) return
+    setJoinBusy(true)
+    setJoinResults(null)
+    try {
+      const r = await rpc<{ results: Record<string, Record<string, string>> }>('join_chats', {
+        links,
+        user_ids: [...joinSelected],
+      })
+      setJoinResults(r.results)
+    } catch (e) {
+      setJoinResults({ 错误: { error: (e as Error).message } })
+    }
+    setJoinBusy(false)
+  }
 
   async function testProxy() {
     setTesting(true)
@@ -152,6 +190,67 @@ export default function SettingsModal({
             onChange={(e) => setFeedRetention(Number(e.target.value))}
             className="mt-2 w-full accent-accent"
           />
+        </section>
+
+        <section className="mt-6">
+          <div className="label">批量加群</div>
+          <textarea
+            className="input mt-2 h-24 w-full resize-none font-mono text-xs leading-relaxed"
+            value={joinLinks}
+            onChange={(e) => setJoinLinks(e.target.value)}
+            placeholder={'每行一个群链接\nhttps://t.me/linuxdo\nhttps://t.me/+AbCdEfGh  （邀请链接也支持）\n@somechannel'}
+          />
+          <div className="mt-2 flex flex-wrap gap-2">
+            {accounts.length === 0 && <span className="text-xs text-zinc-600">暂无账号</span>}
+            {accounts.map((a) => (
+              <label
+                key={a.user_id}
+                className={`flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors ${
+                  joinSelected.has(a.user_id)
+                    ? 'border-accent bg-accent/20 text-accent-bright'
+                    : 'border-ink-600 text-zinc-400'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  className="hidden"
+                  checked={joinSelected.has(a.user_id)}
+                  onChange={() => toggleJoinAccount(a.user_id)}
+                />
+                {a.display_name}
+              </label>
+            ))}
+          </div>
+          <div className="mt-2 flex items-center gap-3">
+            <button
+              className="btn text-xs"
+              onClick={runBatchJoin}
+              disabled={joinBusy || joinSelected.size === 0 || !joinLinks.trim()}
+            >
+              {joinBusy ? '加入中…（每群间隔 1.5s 防风控）' : `对 ${joinSelected.size} 个账号执行加入`}
+            </button>
+          </div>
+          {joinResults && (
+            <div className="mt-2 max-h-36 overflow-y-auto rounded-lg bg-ink-800 p-2.5 font-mono text-[11px] leading-relaxed">
+              {Object.entries(joinResults).map(([acc, res]) => (
+                <div key={acc}>
+                  <span className="text-accent-bright">[{acc}]</span>{' '}
+                  {'error' in res ? (
+                    <span className="text-bad">{String(res.error)}</span>
+                  ) : (
+                    Object.entries(res as Record<string, string>).map(([link, status]) => (
+                      <div key={link} className="pl-3">
+                        <span className="text-zinc-500">{link.slice(0, 42)}</span>{' '}
+                        <span className={status === 'joined' || status === 'already in' ? 'text-ok' : 'text-bad'}>
+                          {status}
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
         </section>
 
         <section className="mt-6">

@@ -49,6 +49,7 @@ export interface AppConfig {
 }
 
 export interface FeedMessage {
+  id?: number
   account: string
   chat_id?: number
   chat_title: string
@@ -57,4 +58,15 @@ export interface FeedMessage {
   ts: string
   text: string
   alert: number
+}
+
+export interface AccountStat {
+  user_id: number
+  account: string
+  watch_count: number
+  msgs_1h: number
+  light: 'green' | 'yellow' | 'red'
+  listener_status: string
+  listener_error: string
+  last_event_ts: string
 }

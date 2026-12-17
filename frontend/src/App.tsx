@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { onSidecarEvent, rpc } from './rpc'
-import type { Account, FeedMessage, QrLoginState, SweepResult } from './types'
+import type { Account, AccountStat, FeedMessage, QrLoginState, SweepResult } from './types'
 import Sidebar from './components/Sidebar'
 import AccountDetail from './components/AccountDetail'
 import FeedTab from './components/FeedTab'
@@ -22,6 +22,13 @@ export default function App() {
   const [reportFocus, setReportFocus] = useState<string | null>(null)
   const [feed, setFeed] = useState<FeedMessage[]>([])
   const [feedRetention, setFeedRetention] = useState(200)
+  const [accountStats, setAccountStats] = useState<AccountStat[]>([])
+  // incremental watermark — after the initial full load only rows with
+  // id > sinceId are ever pulled; live push events carry no row id and
+  // merge through the dedupe key instead
+  const sinceIdRef = useRef(0)
+  const retentionRef = useRef(feedRetention)
+  retentionRef.current = feedRetention
 
   const refreshAccounts = useCallback(async () => {
     const res = await rpc<{ accounts: Account[] }>('accounts_list')
@@ -29,24 +36,65 @@ export default function App() {
     setSelected((cur) => cur ?? res.accounts[0]?.user_id ?? null)
   }, [])
 
-  // seed the stream with recent history once
+  const feedKey = (m: FeedMessage) => `${m.account}-${m.chat_id}-${m.msg_id}`
+
+  const mergeFeed = useCallback((incoming: FeedMessage[]) => {
+    if (!incoming.length) return
+    setFeed((prev) => {
+      const seen = new Set(prev.map(feedKey))
+      const fresh = incoming.filter((m) => !seen.has(feedKey(m)))
+      if (!fresh.length) return prev
+      return [...fresh, ...prev]
+        .sort((a, b) => (b.ts || '').localeCompare(a.ts || ''))
+        .slice(0, retentionRef.current)
+    })
+  }, [])
+
+  // incremental pull — server returns oldest-first rows with id > watermark
+  const pullIncremental = useCallback(async () => {
+    try {
+      const r = await rpc<{ messages: FeedMessage[]; max_id: number }>('messages_recent', {
+        hours: 1,
+        limit: 1000,
+        since_id: sinceIdRef.current,
+      })
+      sinceIdRef.current = Math.max(sinceIdRef.current, r.max_id ?? 0)
+      mergeFeed(r.messages)
+    } catch {
+      /* sidecar not up yet — next tick retries */
+    }
+  }, [mergeFeed])
+
+  // seed the stream with recent history once, then hand over to incremental
   useEffect(() => {
-    rpc<{ messages: FeedMessage[]; feed_retention?: number }>('messages_recent', {
+    rpc<{ messages: FeedMessage[]; max_id?: number }>('messages_recent', {
       hours: 6,
       limit: 200,
     })
       .then((r) => {
         // backend returns newest-first; feed shows newest at top
         setFeed(r.messages.slice(0, 200))
+        sinceIdRef.current = r.max_id ?? 0
       })
       .catch(() => undefined)
     rpc<{ feed_retention: number }>('config_get')
       .then((c) => setFeedRetention(c.feed_retention))
       .catch(() => undefined)
-  }, [])
+    const timer = setInterval(() => {
+      pullIncremental()
+      rpc<{ stats: AccountStat[] }>('account_stats')
+        .then((r) => setAccountStats(r.stats))
+        .catch(() => undefined)
+    }, 15000)
+    // first stats paint does not wait a full interval
+    rpc<{ stats: AccountStat[] }>('account_stats')
+      .then((r) => setAccountStats(r.stats))
+      .catch(() => undefined)
+    return () => clearInterval(timer)
+  }, [pullIncremental])
 
   function pushFeed(m: FeedMessage) {
-    setFeed((prev) => [m, ...prev].slice(0, feedRetention))
+    mergeFeed([m])
   }
 
   useEffect(() => {
@@ -72,20 +120,18 @@ export default function App() {
         pushFeed(ev.data as FeedMessage)
       } else if (ev.event === 'sweep_batch') {
         const b = ev.data as { total: number; alerts: number }
-        flash(`批量入库 ${b.total} 条（告警 ${b.alerts}）— 拉取最近消息刷新`)
-        rpc<{ messages: FeedMessage[] }>('messages_recent', { hours: 1, limit: 50 })
-          .then((r) => setFeed((prev) => {
-            const seen = new Set(prev.map((p) => `${p.account}-${p.chat_id}-${p.msg_id}`))
-            const fresh = r.messages.filter((m) => !seen.has(`${m.account}-${m.chat_id}-${m.msg_id}`))
-            return [...fresh, ...prev].slice(0, feedRetention)
-          }))
-          .catch(() => undefined)
+        flash(`批量入库 ${b.total} 条（告警 ${b.alerts}）`)
+        pullIncremental()
       } else if (ev.event === 'sweep_done') {
         const results = (ev.data as { results: SweepResult[] }).results
         const total = results.reduce((n, r) => n + (r.new ?? 0), 0)
         const alerts = results.reduce((n, r) => n + (r.alerts ?? 0), 0)
         flash(`巡扫完成：新增 ${total} 条，告警 ${alerts} 条`)
         refreshAccounts().catch(() => undefined)
+        pullIncremental()
+        rpc<{ stats: AccountStat[] }>('account_stats')
+          .then((r) => setAccountStats(r.stats))
+          .catch(() => undefined)
       } else if (ev.event === 'report_ready') {
         flash('日报已生成')
         // jump to the report tab so the user sees it without digging
@@ -131,6 +177,7 @@ export default function App() {
       <div className="flex min-h-0 flex-1">
         <Sidebar
           accounts={accounts}
+          stats={accountStats}
           selected={selected}
           onSelect={setSelected}
           onAdd={() => {

@@ -56,9 +56,14 @@ class Paths:
     def reports_dir(self) -> str:
         return os.path.join(self.root, "reports")
 
+    @property
+    def exports_dir(self) -> str:
+        return os.path.join(self.root, "exports")
+
     def ensure(self) -> None:
         os.makedirs(self.accounts_dir, exist_ok=True)
         os.makedirs(self.reports_dir, exist_ok=True)
+        os.makedirs(self.exports_dir, exist_ok=True)
 
 
 DEFAULT_CONFIG = {

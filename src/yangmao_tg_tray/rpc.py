@@ -330,9 +330,150 @@ class RpcServer:
         hours = int(params.get("hours", 6))
         limit = int(params.get("limit", self.feed_retention()))
         limit = max(20, min(1000, limit))
-        rows = self.db.messages_recent(hours=hours, limit=limit)
+        since_id = int(params.get("since_id", 0) or 0)
+        rows = self.db.messages_recent(hours=hours, limit=limit, since_id=since_id)
         titles = self.db.chat_titles()
-        return {"messages": rows, "chat_titles": titles}
+        # max_id is the watermark the client polls with next — advancing past
+        # rows filtered out client-side is intentional, they never need resend
+        return {"messages": rows, "chat_titles": titles, "max_id": self.db.max_msg_id()}
+
+    async def messages_search(self, params):
+        query = str(params.get("query", ""))
+        hours = max(1, min(24 * 30, int(params.get("hours", 24))))
+        limit = max(10, min(500, int(params.get("limit", 100))))
+        rows = self.db.messages_search(
+            query, chat_filter=params.get("chat_filter"), hours=hours, limit=limit,
+        )
+        return {"messages": rows, "query": query, "fts": self.db.fts_ok}
+
+    async def account_stats(self, _params):
+        """Per-account matrix: watch count, last-hour traffic, connection light.
+
+        green  = listener live (push connection up)
+        yellow = polling only (listener connecting/reconnecting/absent — sweep
+                 cadence carries the feed)
+        red    = listener error state
+        """
+        from datetime import timedelta as _td
+
+        from .config import cn_now as _now
+
+        cutoff = (_now() - _td(hours=1)).isoformat()
+        listener_states = {}
+        if self._listeners is not None:
+            listener_states = {s["account"]: s for s in self._listeners.status_report()}
+        out = []
+        for acc in self.db.list_accounts():
+            key = str(acc.get("username") or acc.get("phone") or acc.get("user_id"))
+            watch = self.account_cfg(key).watch
+            st = listener_states.get(key)
+            status = st["status"] if st else "idle"
+            if status == "live":
+                light = "green"
+            elif status == "error":
+                light = "red"
+            else:
+                light = "yellow"
+            out.append({
+                "user_id": acc["user_id"],
+                "account": key,
+                "watch_count": len(watch),
+                "msgs_1h": self.db.msg_count_since(key, cutoff),
+                "light": light,
+                "listener_status": status,
+                "listener_error": (st or {}).get("error", ""),
+                "last_event_ts": (st or {}).get("last_event_ts", ""),
+            })
+        return {"stats": out}
+
+    async def join_chats(self, params):
+        """Batch-join chat links across selected accounts. Sequential per
+        account with a 1.5s gap — Telegram flood-waits aggressive join loops.
+        """
+        links = [s.strip() for s in params.get("links", []) if str(s).strip()]
+        user_ids = [int(u) for u in params.get("user_ids", [])]
+        if not links or not user_ids:
+            return {"error": "need links and user_ids"}
+
+        def parse_link(link: str):
+            """Return ('join', target) or ('invite', hash)."""
+            s = link.strip().rstrip("/")
+            for prefix in ("https://", "http://"):
+                if s.startswith(prefix):
+                    s = s[len(prefix):]
+            for host in ("t.me/", "telegram.me/", "telegram.dog/"):
+                if s.startswith(host):
+                    s = s[len(host):]
+                    break
+            if s.startswith("+"):
+                return ("invite", s[1:])
+            if s.startswith("joinchat/"):
+                return ("invite", s[len("joinchat/"):])
+            if s.startswith("@"):
+                return ("join", s[1:])
+            return ("join", s)
+
+        results: dict[str, dict] = {}
+        accounts = {a["user_id"]: a for a in self.db.list_accounts()}
+        from telethon.errors import FloodWaitError
+        from telethon.tl.functions.channels import JoinChannelRequest
+        from telethon.tl.functions.messages import ImportChatInviteRequest
+
+        for uid in user_ids:
+            acc = accounts.get(uid)
+            if acc is None:
+                results[str(uid)] = {"error": "unknown account"}
+                continue
+            key = str(acc.get("username") or acc.get("phone") or acc.get("user_id"))
+            acfg = self.account_cfg(key)
+            per: dict[str, str] = {}
+            client = new_client(acc["session_path"], proxy=acfg.proxy)
+            try:
+                await client.connect()
+                if not await client.is_user_authorized():
+                    results[key] = {"error": "session not authorized"}
+                    continue
+                for link in links:
+                    kind, target = parse_link(link)
+                    try:
+                        if kind == "invite":
+                            await asyncio.wait_for(client(ImportChatInviteRequest(target)), timeout=30)
+                        else:
+                            entity = await asyncio.wait_for(client.get_entity(target), timeout=20)
+                            await asyncio.wait_for(client(JoinChannelRequest(entity)), timeout=30)
+                        per[link] = "joined"
+                    except FloodWaitError as e:
+                        per[link] = f"flood wait {e.seconds}s — 稍后在 Telegram 侧手动重试"
+                    except Exception as e:
+                        msg = str(e)
+                        if "USER_ALREADY_PARTICIPANT" in msg:
+                            per[link] = "already in"
+                        else:
+                            per[link] = f"{type(e).__name__}: {msg[:120]}"
+                    await asyncio.sleep(1.5)  # flood pacing
+            except Exception as e:
+                results[key] = {"error": f"{type(e).__name__}: {e}"}
+                continue
+            finally:
+                try:
+                    await client.disconnect()
+                except Exception:
+                    pass
+            results[key] = per
+        return {"results": results}
+
+    async def export_digest_input(self, params):
+        """Structured markdown export for external AI analysis — written to
+        exports/, full body returned so the frontend can copy it in one click.
+        """
+        from .digest import write_digest_input
+
+        hours = max(1, min(24 * 30, int(params.get("hours", 24))))
+        chats = params.get("chats")
+        if chats is not None and not isinstance(chats, list):
+            chats = [str(chats)]
+        path, body = write_digest_input(self.db, self.paths.exports_dir, hours=hours, chats=chats)
+        return {"path": path, "markdown": body, "chars": len(body)}
 
     def feed_retention(self) -> int:
         try:
@@ -534,6 +675,7 @@ class RpcServer:
         "watch_get", "watch_set", "config_get", "shutdown",
         "messages_recent", "feed_retention_set",
         "reports_list", "report_read",
+        "messages_search", "account_stats", "join_chats", "export_digest_input",
     }
 
     async def handle(self, line: str) -> None:
@@ -571,7 +713,7 @@ async def amain(home: str | None = None) -> None:
     logging.basicConfig(level=logging.WARNING, stream=sys.stderr,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     server = RpcServer(home)
-    _emit({"event": "sidecar_ready", "data": {"version": "0.2.4", "data_dir": server.paths.root}})
+    _emit({"event": "sidecar_ready", "data": {"version": "0.3.0", "data_dir": server.paths.root}})
 
     lines: queue.Queue[str | None] = queue.Queue()
     threading.Thread(target=_stdin_thread, args=(lines,), daemon=True).start()

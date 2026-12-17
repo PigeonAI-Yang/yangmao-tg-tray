@@ -42,9 +42,30 @@ CREATE TABLE IF NOT EXISTS settings(
     key    TEXT PRIMARY KEY,
     value  TEXT
 );
-CREATE INDEX IF NOT EXISTS idx_msgs_ts ON msgs(ts);
 CREATE INDEX IF NOT EXISTS idx_msgs_account_ts ON msgs(account, ts);
 """
+
+# v0.3 objects: DESC ts index, FTS5 trigram mirror + sync triggers.
+# Owned by _migrate_v03 (marker-guarded) so pre-existing databases with the
+# legacy ascending idx_msgs_ts get it dropped and rebuilt exactly once.
+V03_SCHEMA = """
+CREATE INDEX IF NOT EXISTS idx_msgs_ts ON msgs(ts DESC);
+CREATE TRIGGER IF NOT EXISTS msgs_fts_ins AFTER INSERT ON msgs BEGIN
+    INSERT INTO msgs_fts(rowid, text) VALUES (new.id, new.text);
+END;
+CREATE TRIGGER IF NOT EXISTS msgs_fts_del AFTER DELETE ON msgs BEGIN
+    INSERT INTO msgs_fts(msgs_fts, rowid, text) VALUES ('delete', old.id, old.text);
+END;
+CREATE TRIGGER IF NOT EXISTS msgs_fts_upd AFTER UPDATE ON msgs BEGIN
+    INSERT INTO msgs_fts(msgs_fts, rowid, text) VALUES ('delete', old.id, old.text);
+    INSERT INTO msgs_fts(rowid, text) VALUES (new.id, new.text);
+END;
+"""
+
+INSERT_MSG_SQL = """INSERT OR IGNORE INTO msgs(account,chat_id,chat_title,msg_id,sender,ts,text,alert)
+                   VALUES(?,?,?,?,?,?,?,?)"""
+
+MSG_COLS = "id, account, chat_id, chat_title, msg_id, sender, ts, text, alert"
 
 
 class Database:
@@ -53,12 +74,46 @@ class Database:
         self._lock = threading.RLock()
         self.con = sqlite3.connect(path, check_same_thread=False)
         self.con.row_factory = sqlite3.Row
+        self.fts_ok = False
         with self._lock:
             self.con.execute("PRAGMA journal_mode=WAL")
             self.con.execute("PRAGMA synchronous=NORMAL")
             self.con.executescript(SCHEMA)
             self.con.commit()
             self._migrate_tz_to_cst()
+            self._migrate_v03()
+
+    def _migrate_v03(self) -> None:
+        """One-shot: DESC ts index + FTS5 trigram mirror with sync triggers.
+
+        The trigram tokenizer (sqlite >= 3.34) is what makes Chinese substring
+        search work — unicode61 does not tokenize CJK at all. If trigram is
+        unavailable the FTS layer is skipped entirely and search degrades to
+        an instr() scan rather than silently matching nothing.
+        """
+        if self.get_setting("v03_migrated") == "1":
+            self.fts_ok = True
+            return
+        with self._lock:
+            # legacy v0.2.x index with the same name is ascending — drop it
+            self.con.execute("DROP INDEX IF EXISTS idx_msgs_ts")
+            try:
+                self.con.execute(
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS msgs_fts USING fts5("
+                    "text, content=msgs, content_rowid=id, tokenize='trigram')"
+                )
+                self.fts_ok = True
+            except sqlite3.OperationalError as e:
+                import logging
+
+                logging.getLogger(__name__).warning("fts5 trigram unavailable, search falls back to scan: %s", e)
+                self.fts_ok = False
+            self.con.executescript(V03_SCHEMA)
+            if self.fts_ok:
+                # backfill pre-existing rows into the mirror exactly once
+                self.con.execute("INSERT INTO msgs_fts(msgs_fts) VALUES('rebuild')")
+            self.set_setting("v03_migrated", "1")
+            self.con.commit()
 
     def _migrate_tz_to_cst(self) -> None:
         """One-shot: rewrite UTC-stamped msgs.ts (+00:00) to UTC+8 (+08:00).
@@ -181,14 +236,31 @@ class Database:
     ) -> bool:
         """Insert one message. Returns True if it was new."""
         with self._lock:
-            before = self.con.total_changes
-            self.con.execute(
-                """INSERT OR IGNORE INTO msgs(account,chat_id,chat_title,msg_id,sender,ts,text,alert)
-                   VALUES(?,?,?,?,?,?,?,?)""",
+            cur = self.con.execute(
+                INSERT_MSG_SQL,
                 (account, chat_id, chat_title, msg_id, sender, ts, text, alert),
             )
             self.con.commit()
-            return self.con.total_changes > before
+            return cur.rowcount > 0
+
+    def insert_msgs_batch(self, rows: list[tuple]) -> list[bool]:
+        """Insert many rows inside ONE transaction — single commit at the end.
+
+        rows: (account, chat_id, chat_title, msg_id, sender, ts, text, alert)
+        tuples. Returns per-row inserted flags (False = dedup-hit, row existed).
+        FTS sync happens inside the same transaction via the msgs_fts triggers.
+        """
+        flags: list[bool] = []
+        with self._lock:
+            try:
+                for r in rows:
+                    cur = self.con.execute(INSERT_MSG_SQL, r)
+                    flags.append(cur.rowcount > 0)
+                self.con.commit()
+            except Exception:
+                self.con.rollback()
+                raise
+        return flags
 
     def last_ts(self, account: str) -> str | None:
         with self._lock:
@@ -254,16 +326,96 @@ class Database:
                 ).fetchall()
             ]
 
-    def messages_recent(self, hours: int = 6, limit: int = 200) -> list[dict]:
-        """Newest-first message feed for the UI stream tab."""
-        cutoff = (cn_now() - timedelta(hours=hours)).isoformat()
+    def messages_recent(self, hours: int = 6, limit: int = 200, since_id: int = 0) -> list[dict]:
+        """Message feed for the UI stream tab.
+
+        since_id=0  → newest-first windowed history (initial load).
+        since_id>0  → rows with id > since_id, oldest-first (incremental pull);
+                      the hours window does not apply — insertion order is the
+                      watermark, so catch-up rows with old ts still arrive.
+        """
         with self._lock:
-            rows = self.con.execute(
-                "SELECT account, chat_title, sender, ts, text, alert FROM msgs "
-                "WHERE ts >= ? ORDER BY ts DESC, id DESC LIMIT ?",
-                (cutoff, limit),
-            ).fetchall()
+            if since_id:
+                rows = self.con.execute(
+                    f"SELECT {MSG_COLS} FROM msgs WHERE id > ? ORDER BY id ASC LIMIT ?",
+                    (since_id, limit),
+                ).fetchall()
+            else:
+                cutoff = (cn_now() - timedelta(hours=hours)).isoformat()
+                rows = self.con.execute(
+                    f"SELECT {MSG_COLS} FROM msgs "
+                    "WHERE ts >= ? ORDER BY ts DESC, id DESC LIMIT ?",
+                    (cutoff, limit),
+                ).fetchall()
         return [dict(r) for r in rows]
+
+    def max_msg_id(self) -> int:
+        """Largest rowid in msgs — the incremental watermark. O(1) on AUTOINCREMENT."""
+        with self._lock:
+            r = self.con.execute("SELECT MAX(id) FROM msgs").fetchone()
+        return int(r[0]) if r and r[0] is not None else 0
+
+    def msg_count_since(self, account: str, cutoff_iso: str) -> int:
+        with self._lock:
+            r = self.con.execute(
+                "SELECT COUNT(*) FROM msgs WHERE account=? AND ts>=?",
+                (account, cutoff_iso),
+            ).fetchone()
+        return int(r[0]) if r else 0
+
+    def messages_search(
+        self,
+        query: str,
+        chat_filter=None,
+        hours: int = 24,
+        limit: int = 200,
+    ) -> list[dict]:
+        """Full-text search over msgs.text, newest-first.
+
+        FTS5 trigram path for len(query) >= 3 (trigrams cannot match shorter
+        terms); shorter queries degrade to instr() substring scan, which is
+        also the fallback when the trigram tokenizer is unavailable.
+        chat_filter: None, one title, or a list of titles (exact match).
+        """
+        query = (query or "").strip()
+        if not query:
+            return []
+        cutoff = (cn_now() - timedelta(hours=hours)).isoformat()
+
+        titles: list[str] = []
+        if isinstance(chat_filter, str) and chat_filter:
+            titles = [chat_filter]
+        elif isinstance(chat_filter, (list, tuple)):
+            titles = [str(t) for t in chat_filter if t]
+        chat_sql = ""
+        params: list = []
+        if titles:
+            chat_sql = " AND m.chat_title IN (" + ",".join("?" * len(titles)) + ")"
+            params.extend(titles)
+
+        with self._lock:
+            if self.fts_ok and len(query) >= 3:
+                # phrase-quoting gives substring semantics under trigram;
+                # embedded quotes are doubled per FTS5 escaping rules
+                phrase = '"' + query.replace('"', '""') + '"'
+                rows = self.con.execute(
+                    f"SELECT {self._cols('m')} FROM msgs m JOIN msgs_fts f ON f.rowid = m.id "
+                    "WHERE msgs_fts MATCH ? AND m.ts >= ?" + chat_sql +
+                    " ORDER BY m.ts DESC, m.id DESC LIMIT ?",
+                    [phrase, cutoff, *params, limit],
+                ).fetchall()
+            else:
+                rows = self.con.execute(
+                    f"SELECT {self._cols('m')} FROM msgs m "
+                    "WHERE instr(m.text, ?) > 0 AND m.ts >= ?" + chat_sql +
+                    " ORDER BY m.ts DESC, m.id DESC LIMIT ?",
+                    [query, cutoff, *params, limit],
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    @staticmethod
+    def _cols(prefix: str) -> str:
+        return ", ".join(f"{prefix}.{c}" for c in MSG_COLS.split(", "))
 
     def chat_titles(self) -> list[str]:
         with self._lock:
@@ -282,6 +434,26 @@ class Database:
                     (cutoff_iso, min_len, limit),
                 ).fetchall()
             ]
+
+    def chat_msg_rows_since(self, cutoff_iso: str, chats: list[str] | None = None,
+                            limit: int = 1000) -> list[dict]:
+        """Chronological rows for the AI export pipeline, grouped upstream.
+
+        chats: optional exact-title whitelist. limit caps total rows so the
+        export stays paste-able into an LLM context window.
+        """
+        sql = f"SELECT {MSG_COLS} FROM msgs WHERE ts >= ?"
+        params: list = [cutoff_iso]
+        if chats:
+            sql += " AND chat_title IN (" + ",".join("?" * len(chats)) + ")"
+            params.extend(chats)
+        # newest-first cap, then flipped chronological by the caller — a cap
+        # must drop the OLDEST context, not the newest
+        sql += " ORDER BY ts DESC, id DESC LIMIT ?"
+        params.append(limit)
+        with self._lock:
+            rows = self.con.execute(sql, params).fetchall()
+        return [dict(r) for r in rows]
 
     def close(self) -> None:
         with self._lock:
