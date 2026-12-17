@@ -22,6 +22,21 @@ pub struct Sidecar {
 impl Sidecar {
     pub fn spawn(app: &tauri::AppHandle) -> Result<Self, String> {
         let mut cmd = sidecar_command()?;
+        // Pin the data dir to the exe's own folder and spawn there —
+        // without this the sidecar inherits the launch cwd and its
+        // accounts/db land in a random directory while the UI shows
+        // nothing (Paths() resolves relative paths from cwd).
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                cmd.current_dir(dir);
+                let has_home = cmd
+                    .get_args()
+                    .any(|a| a == std::ffi::OsStr::new("--home"));
+                if !has_home {
+                    cmd.arg("--home").arg(dir);
+                }
+            }
+        }
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -132,7 +147,9 @@ fn sidecar_command() -> Result<Command, String> {
             }
         }
     }
-    // dev fallback: system python with the package importable
+    // dev fallback: system python with the package importable.
+    // `python -m <module> --home <dir>` — args appended after module path
+    // are forwarded to the module, which handles --home.
     for py in ["python", "python3", "py"] {
         let mut cmd = Command::new(py);
         cmd.args(["-u", "-m", "yangmao_tg_tray.rpc"]);
