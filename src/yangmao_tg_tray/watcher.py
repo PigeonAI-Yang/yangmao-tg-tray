@@ -1,0 +1,243 @@
+"""Background sweep engine: asyncio loop in a daemon thread.
+
+Telethon clients are lazy — connect at sweep start, disconnect at sweep end.
+Nothing stays resident between rounds.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import threading
+from dataclasses import dataclass, field
+from datetime import datetime
+
+from .config import API_HASH, API_ID, Config
+from .db import Database
+from .filters import classify, compile_filters
+
+log = logging.getLogger(__name__)
+
+INTERVAL_OPTIONS_MIN = (5, 15, 30, 60)
+
+
+def new_client(session_path: str, proxy: tuple | None = None):
+    """Lazy telethon import so headless/tests do not need it."""
+    from telethon import TelegramClient
+
+    return TelegramClient(session_path, api_id=API_ID, api_hash=API_HASH, proxy=proxy)
+
+
+def dialog_index(dialogs) -> dict[str, object]:
+    """Map a dialog list to {name|username: entity} for watch-target resolution."""
+    idx: dict[str, object] = {}
+    for d in dialogs:
+        ent = d.entity
+        for key in (getattr(d, "name", None), getattr(ent, "username", None), getattr(d, "title", None)):
+            if key and key not in idx:
+                idx[key] = ent
+    return idx
+
+
+@dataclass
+class SweepResult:
+    account: str
+    scanned: int = 0
+    new: int = 0
+    alerts: int = 0
+    errors: list[str] = field(default_factory=list)
+
+
+async def sweep_account(client, account_key: str, cfg, db: Database, user_id: int | None = None) -> SweepResult:
+    """One incremental sweep of a single account. Client must be connected."""
+    res = SweepResult(account=account_key)
+    alert_re, spam_re = compile_filters(cfg.alert_regex, cfg.spam_regex)
+    dialogs = await client.get_dialogs(limit=cfg.dialog_limit)
+    idx = dialog_index(dialogs)
+
+    for target in cfg.watch:
+        entity = idx.get(target)
+        if entity is None:
+            res.errors.append(f"not found: {target}")
+            continue
+        chat_id = getattr(entity, "id", 0)
+        title = getattr(entity, "title", None) or getattr(entity, "first_name", None) or target
+        min_id = db.last_msg_id(account_key, chat_id)
+        top_id = min_id
+        count = 0
+        try:
+            async for m in client.iter_messages(entity, limit=cfg.max_per_chat, min_id=min_id):
+                flag = 0
+                if getattr(m, "message", None):
+                    c = classify(m.message, alert_re, spam_re, cfg.min_len)
+                    if c is None:
+                        continue
+                    flag = c
+                sender = ""
+                s = getattr(m, "sender", None)
+                if s:
+                    sender = getattr(s, "username", None) or getattr(s, "first_name", None) or ""
+                ts = m.date.isoformat() if getattr(m, "date", None) else ""
+                if db.insert_msg(
+                    account_key, chat_id, title, m.id, sender, ts, (m.message or "")[:2000], flag
+                ):
+                    count += 1
+                    if flag:
+                        res.alerts += 1
+                if m.id > top_id:
+                    top_id = m.id
+                res.scanned += 1
+            res.new += count
+            if top_id > min_id:
+                db.advance_state(account_key, chat_id, top_id)
+        except Exception as e:  # per-chat failure must not kill the round
+            res.errors.append(f"{target}: {e}")
+
+    if user_id is not None:
+        ts = db.last_ts(account_key) or datetime.now().isoformat()
+        db.touch_account_activity(user_id, ts, res.new)
+    return res
+
+
+class AsyncRunner:
+    """Owns a dedicated asyncio loop in a daemon thread."""
+
+    def __init__(self, name: str = "tg-loop"):
+        self.loop = asyncio.new_event_loop()
+        self._thread = threading.Thread(target=self._run, name=name, daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        asyncio.set_event_loop(self.loop)
+        self.loop.run_forever()
+
+    def submit(self, coro) -> asyncio.Future:
+        return asyncio.run_coroutine_threadsafe(coro, self.loop)
+
+    def call(self, fn, *args):
+        self.loop.call_soon_threadsafe(fn, *args)
+
+    def stop(self) -> None:
+        self.loop.call_soon_threadsafe(self.loop.stop)
+        self._thread.join(timeout=5)
+
+
+class SweepEngine:
+    """Schedules periodic sweeps + digest generation inside the runner loop."""
+
+    def __init__(self, db: Database, cfg: Config, paths, on_event=None):
+        self.db = db
+        self.cfg = cfg
+        self.paths = paths
+        self.on_event = on_event or (lambda kind, data: None)
+        self._wake: asyncio.Event | None = None
+        self._sweeping = False
+        self._stop = False
+        self._digested: set[str] = set()  # "YYYY-MM-DD HH:MM" already generated
+
+    # ---- public, thread-safe ----
+    def interval_min(self) -> int:
+        return int(self.db.get_setting("sweep_interval_min", str(self.cfg.sweep_interval_min)))
+
+    def set_interval_min(self, minutes: int) -> None:
+        self.db.set_setting("sweep_interval_min", str(minutes))
+        self.wake()
+
+    def report_times(self) -> list[str]:
+        raw = self.db.get_setting("report_times")
+        if raw:
+            return [t.strip() for t in raw.split(",") if t.strip()]
+        return self.cfg.report_times
+
+    def set_report_times(self, times: list[str]) -> None:
+        self.db.set_setting("report_times", ",".join(times))
+        self._digested.clear()
+        self.wake()
+
+    def wake(self) -> None:
+        if self._wake is not None and self._wake._loop is not None:  # noqa: SLF001
+            self._wake._loop.call_soon_threadsafe(self._wake.set)  # noqa: SLF001
+
+    def submit_sweep_now(self, runner: AsyncRunner) -> None:
+        runner.submit(self._run_sweep())
+
+    def stop(self) -> None:
+        self._stop = True
+        self.wake()
+
+    # ---- internal, runs on the engine loop ----
+    async def run(self) -> None:
+        self._wake = asyncio.Event()
+        while not self._stop:
+            try:
+                await self._run_sweep()
+            except Exception:
+                log.exception("sweep failed")
+            try:
+                await self._maybe_report()
+            except Exception:
+                log.exception("digest failed")
+            timeout = self.interval_min() * 60
+            self._wake.clear()
+            try:
+                await asyncio.wait_for(self._wake.wait(), timeout=timeout)
+            except TimeoutError:
+                pass
+
+    async def _run_sweep(self) -> list[SweepResult]:
+        if self._sweeping:
+            return []
+        self._sweeping = True
+        results: list[SweepResult] = []
+        try:
+            accounts = self.db.list_accounts()
+            for acc in accounts:
+                key = self.account_key(acc)
+                acfg = self.cfg.account_cfg(key)
+                if not acfg.watch:
+                    continue
+                client = new_client(acc["session_path"], proxy=acfg.proxy)
+                try:
+                    await client.connect()
+                    if not await client.is_user_authorized():
+                        results.append(SweepResult(account=key, errors=["session not authorized"]))
+                        continue
+                    r = await sweep_account(client, key, acfg, self.db, user_id=acc["user_id"])
+                    results.append(r)
+                except Exception as e:
+                    log.exception("sweep %s", key)
+                    results.append(SweepResult(account=key, errors=[str(e)]))
+                finally:
+                    try:
+                        await client.disconnect()
+                    except Exception:
+                        pass
+            self.db.reset_new_today_if_new_day()
+            self.on_event("sweep_done", results)
+            return results
+        finally:
+            self._sweeping = False
+
+    async def _maybe_report(self) -> str | None:
+        now = datetime.now()
+        for t in self.report_times():
+            try:
+                hh, mm = (int(x) for x in t.split(":"))
+            except ValueError:
+                continue
+            if now.hour < hh or (now.hour == hh and now.minute < mm):
+                continue
+            tag = f"{now:%Y-%m-%d} {t}"
+            if tag in self._digested:
+                continue
+            self._digested.add(tag)
+            from .digest import write_report
+
+            path = write_report(self.db, self.paths.reports_dir, hours=self.cfg.report_hours)
+            self.on_event("report", path)
+            return path
+        return None
+
+    @staticmethod
+    def account_key(acc: dict) -> str:
+        return str(acc.get("username") or acc.get("phone") or acc.get("user_id"))
