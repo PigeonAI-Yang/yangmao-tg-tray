@@ -6,6 +6,7 @@ import os
 import re
 from datetime import datetime, timedelta
 
+from .config import cn_now
 from .db import Database
 from .filters import DEFAULT_SPAM
 
@@ -21,7 +22,7 @@ def generate_report(
     now: datetime | None = None,
 ) -> str:
     """Build the markdown digest. `now` injectable for tests."""
-    now = now or datetime.now()
+    now = now or cn_now()
     cutoff = (now - timedelta(hours=hours)).isoformat()
     spam_re = re.compile(spam_pattern or DEFAULT_SPAM, re.I)
 
@@ -85,7 +86,7 @@ def write_report(
     now: datetime | None = None,
 ) -> str:
     """Write digest to reports/<ts>.md plus latest.md copy. Returns the path."""
-    now = now or datetime.now()
+    now = now or cn_now()
     os.makedirs(reports_dir, exist_ok=True)
     body = generate_report(db, hours=hours, account=account, now=now)
     name = f"digest-{now:%Y%m%d-%H%M}.md"

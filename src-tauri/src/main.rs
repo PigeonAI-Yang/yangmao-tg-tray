@@ -33,6 +33,15 @@ fn open_data_dir(app: tauri::AppHandle, path: String) -> Result<(), String> {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            // second launch → focus the existing window instead of a
+            // duplicate sidecar fighting over the same sqlite db
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.show();
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+        }))
         .setup(|app| {
             let handle = app.handle().clone();
 

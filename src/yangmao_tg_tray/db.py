@@ -7,6 +7,8 @@ import sqlite3
 import threading
 from datetime import datetime, timedelta
 
+from .config import CN_TZ, cn_now
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts(
     user_id      INTEGER PRIMARY KEY,
@@ -56,6 +58,52 @@ class Database:
             self.con.execute("PRAGMA synchronous=NORMAL")
             self.con.executescript(SCHEMA)
             self.con.commit()
+            self._migrate_tz_to_cst()
+
+    def _migrate_tz_to_cst(self) -> None:
+        """One-shot: rewrite UTC-stamped msgs.ts (+00:00) to UTC+8 (+08:00).
+
+        Pre-0.2.4 rows were written from telethon's UTC-aware datetime;
+        everything now stores Beijing time. Marker lives in settings so
+        this runs exactly once per database file.
+        """
+        if self.get_setting("tz_migrated") == "1":
+            return
+        with self._lock:
+            rows = self.con.execute("SELECT id, ts FROM msgs WHERE ts IS NOT NULL AND ts != ''").fetchall()
+            n = 0
+            for rid, ts in rows:
+                try:
+                    dt = datetime.fromisoformat(ts)
+                except ValueError:
+                    continue
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=CN_TZ)  # already local — leave as-is
+                    continue
+                new_ts = dt.astimezone(CN_TZ).isoformat()
+                if new_ts != ts:
+                    self.con.execute("UPDATE msgs SET ts=? WHERE id=?", (new_ts, rid))
+                    n += 1
+            # accounts.last_msg_at mirrors msgs.ts — shift it too
+            accs = self.con.execute(
+                "SELECT user_id, last_msg_at FROM accounts WHERE last_msg_at IS NOT NULL AND last_msg_at != ''"
+            ).fetchall()
+            for uid, ts in accs:
+                try:
+                    dt = datetime.fromisoformat(ts)
+                    if dt.tzinfo is not None:
+                        self.con.execute(
+                            "UPDATE accounts SET last_msg_at=? WHERE user_id=?",
+                            (dt.astimezone(CN_TZ).isoformat(), uid),
+                        )
+                except ValueError:
+                    pass
+            self.set_setting("tz_migrated", "1")
+            self.con.commit()
+        if n:
+            import logging
+
+            logging.getLogger(__name__).info("tz migration: rewrote %d msgs.ts rows to UTC+8", n)
 
     # ---- accounts ----
     def upsert_account(
@@ -75,7 +123,7 @@ class Database:
                        phone=excluded.phone,
                        username=excluded.username,
                        first_name=excluded.first_name""",
-                (user_id, session_path, phone, username, first_name, datetime.now().isoformat()),
+                (user_id, session_path, phone, username, first_name, cn_now().isoformat()),
             )
             self.con.commit()
 
@@ -114,7 +162,7 @@ class Database:
 
     def reset_new_today_if_new_day(self) -> None:
         """Zero the today counter when the calendar day rolled over."""
-        today = datetime.now().strftime("%Y-%m-%d")
+        today = cn_now().strftime("%Y-%m-%d")
         if self.get_setting("new_today_date") != today:
             self.reset_new_today()
             self.set_setting("new_today_date", today)
@@ -208,7 +256,7 @@ class Database:
 
     def messages_recent(self, hours: int = 6, limit: int = 200) -> list[dict]:
         """Newest-first message feed for the UI stream tab."""
-        cutoff = (datetime.now() - timedelta(hours=hours)).isoformat()
+        cutoff = (cn_now() - timedelta(hours=hours)).isoformat()
         with self._lock:
             rows = self.con.execute(
                 "SELECT account, chat_title, sender, ts, text, alert FROM msgs "

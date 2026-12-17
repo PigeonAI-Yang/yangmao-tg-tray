@@ -1,7 +1,7 @@
 {
   "name": "yangmao-tg-tray-frontend",
   "private": true,
-  "version": "0.2.3",
+  "version": "0.2.4",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -11,11 +11,14 @@
   },
   "dependencies": {
     "@tauri-apps/api": "^2.2.0",
+    "marked": "^14.1.4",
     "qrcode": "^1.5.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },
   "devDependencies": {
+    "@tailwindcss/typography": "^0.5.20",
+    "@types/marked": "^5.0.2",
     "@types/node": "^22.10.0",
     "@types/qrcode": "^1.5.5",
     "@types/react": "^18.3.12",

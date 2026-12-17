@@ -23,8 +23,12 @@ export default function TopBar({
         {sweeping ? '巡扫中…' : `待机 · 每 ${intervalMin} 分钟`}
       </div>
       <div className="flex-1" />
-      <button className="btn" onClick={onSweepNow}>
-        立即巡扫
+      <button
+        className="btn disabled:cursor-not-allowed disabled:opacity-50"
+        onClick={onSweepNow}
+        disabled={sweeping}
+      >
+        {sweeping ? '巡扫中…' : '立即巡扫'}
       </button>
       <button className="btn" onClick={onReport}>
         日报
