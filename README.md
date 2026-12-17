@@ -1,3 +1,5 @@
+![banner](assets/banner.png)
+
 # yangmao-tg-tray
 
 Telegram 多账号托盘管家（Windows 常驻）：QR 扫码登录 → 后台盯群巡扫 → 中文日报，一键复制给 AI。
