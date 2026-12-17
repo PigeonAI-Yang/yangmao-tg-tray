@@ -84,6 +84,14 @@ def main(argv: list[str] | None = None) -> int:
     qapp = QApplication(sys.argv[:1])
     qapp.setQuitOnLastWindowClosed(False)
 
+    from PyQt6.QtGui import QIcon
+
+    from .assets import asset_path
+
+    ico = asset_path("app_icon.ico")
+    if ico:
+        qapp.setWindowIcon(QIcon(ico))
+
     dashboard = Dashboard(ctx)
     tray = TrayIcon(ctx, dashboard)
     tray.show()

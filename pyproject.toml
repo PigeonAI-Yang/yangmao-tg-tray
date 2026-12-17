@@ -28,6 +28,9 @@ yangmao-tg-tray = "yangmao_tg_tray.app:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+yangmao_tg_tray = ["assets/*.png", "assets/*.ico"]
+
 [tool.ruff]
 line-length = 120
 target-version = "py310"

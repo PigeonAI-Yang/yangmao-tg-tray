@@ -10,19 +10,23 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
 from PyQt6.QtWidgets import QApplication, QInputDialog, QMenu, QSystemTrayIcon
 
+from ..assets import asset_path
 from ..watcher import INTERVAL_OPTIONS_MIN
 
 
 def make_icon() -> QIcon:
-    """Simple programmatic icon — a filled circle on transparent bg."""
+    """Tray icon: bundled tray_icon_256.png, falling back to a drawn circle."""
+    p = asset_path("tray_icon_256.png")
+    if p:
+        return QIcon(p)
     pix = QPixmap(32, 32)
     pix.fill(QColor(0, 0, 0, 0))
-    p = QPainter(pix)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.setBrush(QColor("#3a9ad9"))
-    p.setPen(Qt.PenStyle.NoPen)
-    p.drawEllipse(3, 3, 26, 26)
-    p.end()
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setBrush(QColor("#3a9ad9"))
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.drawEllipse(3, 3, 26, 26)
+    painter.end()
     return QIcon(pix)
 
 
