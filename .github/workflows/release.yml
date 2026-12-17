@@ -16,7 +16,11 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install build
-      - run: python -m build
+      # repo-root build.py shadows the `build` module → run from a neutral dir
+      - run: |
+          mkdir -p /tmp/pkgbuild
+          cd /tmp/pkgbuild
+          python -m build "$GITHUB_WORKSPACE" --outdir "$GITHUB_WORKSPACE/dist"
       - uses: actions/upload-artifact@v4
         with:
           name: dist
