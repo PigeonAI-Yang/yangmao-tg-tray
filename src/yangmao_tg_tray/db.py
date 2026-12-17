@@ -133,13 +133,14 @@ class Database:
     ) -> bool:
         """Insert one message. Returns True if it was new."""
         with self._lock:
-            cur = self.con.execute(
+            before = self.con.total_changes
+            self.con.execute(
                 """INSERT OR IGNORE INTO msgs(account,chat_id,chat_title,msg_id,sender,ts,text,alert)
                    VALUES(?,?,?,?,?,?,?,?)""",
                 (account, chat_id, chat_title, msg_id, sender, ts, text, alert),
             )
             self.con.commit()
-            return cur.rowcount > 0
+            return self.con.total_changes > before
 
     def last_ts(self, account: str) -> str | None:
         with self._lock:

@@ -26,6 +26,16 @@ from .digest import write_report
 from .login_qr import LoginCancelled, LoginState, qr_login
 from .watcher import new_client, sweep_account
 
+# zh-CN Windows console defaults to GBK; without reconfigure the first CJK
+# character in a JSON payload raises UnicodeEncodeError and kills the whole
+# sidecar response path (report button hangs). stdin needs the same treatment
+# when the host echoes CJK in watch group names.
+for _stream in (sys.stdin, sys.stdout):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 log = logging.getLogger("yangmao-tg-tray.rpc")
 
 
@@ -401,7 +411,7 @@ async def amain(home: str | None = None) -> None:
     logging.basicConfig(level=logging.WARNING, stream=sys.stderr,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     server = RpcServer(home)
-    _emit({"event": "sidecar_ready", "data": {"version": "0.2.1", "data_dir": server.paths.root}})
+    _emit({"event": "sidecar_ready", "data": {"version": "0.2.2", "data_dir": server.paths.root}})
 
     lines: queue.Queue[str | None] = queue.Queue()
     threading.Thread(target=_stdin_thread, args=(lines,), daemon=True).start()
