@@ -83,3 +83,85 @@ def test_settings_roundtrip(db):
     assert db.get_setting("k") == "v"
     db.set_setting("k", "v2")
     assert db.get_setting("k") == "v2"
+
+
+def test_media_columns_upgrade_from_legacy_db(tmp_path):
+    """Legacy v0.3 db (msgs without media columns) must gain them on open.
+
+    Seeds the schema exactly as the pre-media SCHEMA produced it — same
+    table shape, minus media_type/media_path — then reopens through
+    Database() and asserts the ALTER path ran.
+    """
+    import sqlite3
+
+    from yangmao_tg_tray.db import SCHEMA, Database
+
+    dbfile = str(tmp_path / "legacy.db")
+    legacy_schema = SCHEMA  # pre-media shape has no media columns
+    assert "media_type" not in legacy_schema
+    con = sqlite3.connect(dbfile)
+    con.executescript(legacy_schema)
+    con.execute(
+        "INSERT INTO msgs(account,chat_id,chat_title,msg_id,sender,ts,text,alert)"
+        " VALUES('a',1,'g',1,'s','2026-01-01T00:00:00+08:00','legacy row',0)"
+    )
+    con.commit()
+    con.close()
+
+    d = Database(dbfile)
+    cols = {r[1] for r in d.con.execute("PRAGMA table_info(msgs)").fetchall()}
+    assert "media_type" in cols
+    assert "media_path" in cols
+    # pre-existing rows survive with empty media fields, not NULL crashes
+    rows = d.messages_recent(hours=24 * 365 * 10, limit=10)
+    assert len(rows) == 1
+    assert rows[0]["text"] == "legacy row"
+    assert rows[0]["media_type"] in (None, "")
+    assert rows[0]["media_path"] in (None, "")
+    # inserts after upgrade populate the new columns
+    assert d.insert_msg("a", 1, "g", 2, "s", "2026-01-02T00:00:00+08:00", "new row", 0,
+                        media_type="photo", media_path="/x/1.jpg")
+    rows2 = d.messages_recent(hours=24 * 365 * 10, limit=10)
+    newest = [r for r in rows2 if r["msg_id"] == 2][0]
+    assert newest["media_type"] == "photo"
+    assert newest["media_path"] == "/x/1.jpg"
+    d.close()
+
+
+def test_media_migration_idempotent(tmp_path):
+    """Reopening an already-migrated db must not raise duplicate-column."""
+    from yangmao_tg_tray.db import Database
+
+    dbfile = str(tmp_path / "twice.db")
+    d1 = Database(dbfile)
+    d1.close()
+    d2 = Database(dbfile)
+    cols = [r[1] for r in d2.con.execute("PRAGMA table_info(msgs)").fetchall()]
+    assert cols.count("media_type") == 1
+    assert cols.count("media_path") == 1
+    d2.close()
+
+
+def test_batch_insert_media_and_legacy_tuples(db):
+    """10-tuples carry media; pre-media 8-tuples still insert."""
+    rows = [
+        ("a", 1, "g", 1, "s", "2026-01-01T00:00:00+08:00", "photo msg text", 0, "photo", "/m/1/1.jpg"),
+        ("a", 1, "g", 2, "s", "2026-01-01T00:01:00+08:00", "plain msg text", 0),
+    ]
+    flags = db.insert_msgs_batch(rows)
+    assert flags == [True, True]
+    got = db.messages_recent(hours=24 * 365, limit=10)
+    by_id = {r["msg_id"]: r for r in got}
+    assert by_id[1]["media_type"] == "photo"
+    assert by_id[1]["media_path"] == "/m/1/1.jpg"
+    assert by_id[2]["media_type"] == ""
+    assert by_id[2]["media_path"] == ""
+
+
+def test_media_cols_in_search_results(db):
+    db.insert_msg("a", 1, "g", 1, "s", "2026-01-01T00:00:00+08:00",
+                  "临期席位开放中", 1, media_type="video")
+    rows = db.messages_search("临期席位", hours=24 * 365)
+    assert rows
+    assert rows[0]["media_type"] == "video"
+    assert "media_path" in rows[0]

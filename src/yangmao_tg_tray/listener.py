@@ -20,7 +20,7 @@ import tempfile
 from dataclasses import dataclass, field
 
 from .config import CN_TZ, cn_now
-from .watcher import SweepEngine, new_client
+from .watcher import SweepEngine, media_kind, new_client
 
 log = logging.getLogger(__name__)
 
@@ -162,6 +162,7 @@ class ListenerManager:
                         "sender": sender,
                         "ts": msg.date.astimezone(CN_TZ).isoformat() if getattr(msg, "date", None) else "",
                         "text": (getattr(msg, "message", "") or "")[:300],
+                        "media_type": media_kind(msg),
                     })
                     await self._throttled_catchup(_key)
 
