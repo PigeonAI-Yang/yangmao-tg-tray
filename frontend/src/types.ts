@@ -58,6 +58,8 @@ export interface FeedMessage {
   ts: string
   text: string
   alert: number
+  media_type?: string
+  media_path?: string
 }
 
 export interface AccountStat {

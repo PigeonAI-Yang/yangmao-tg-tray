@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import threading
 from dataclasses import dataclass, field
 
@@ -25,6 +26,60 @@ def new_client(session_path: str, proxy: tuple | None = None):
     from telethon import TelegramClient
 
     return TelegramClient(session_path, api_id=API_ID, api_hash=API_HASH, proxy=proxy)
+
+
+def media_kind(msg) -> str:
+    """One-word media class for the msgs.media_type column.
+
+    Class-name matching instead of telethon type imports — keeps watcher.py
+    importable without telethon installed, same rule as new_client(). Photos
+    are the only kind that downloads; video/document/sticker/audio only get
+    the type recorded so the report can say what was lost. geo/poll/contact
+    carry no visual payload and stay empty.
+    """
+    media = getattr(msg, "media", None)
+    if media is None:
+        return ""
+    cls = type(media).__name__
+    if cls == "MessageMediaPhoto":
+        return "photo"
+    if cls != "MessageMediaDocument":
+        return ""
+    attrs = getattr(getattr(media, "document", None), "attributes", None) or []
+    names = {type(a).__name__ for a in attrs}
+    if "DocumentAttributeSticker" in names:
+        return "sticker"
+    if "DocumentAttributeVideo" in names:
+        return "video"
+    if "DocumentAttributeAudio" in names:
+        return "audio"
+    return "document"
+
+
+async def capture_photo(msg, media_root: str | None, chat_id: int) -> str:
+    """Download a MessageMediaPhoto to <media_root>/<chat_id>/<msg_id>.jpg.
+
+    Returns the absolute path on success, "" on any failure — a single bad
+    download must never interrupt the sweep round, the row still lands with
+    media_type set and an empty path. An existing file is reused verbatim:
+    Telegram photos are immutable per msg_id, so re-downloading bytes we
+    already hold is pure cost.
+    """
+    if not media_root:
+        return ""
+    chat_dir = os.path.join(media_root, str(chat_id))
+    os.makedirs(chat_dir, exist_ok=True)
+    target = os.path.abspath(os.path.join(chat_dir, f"{msg.id}.jpg"))
+    if os.path.exists(target):
+        return target
+    try:
+        out = await msg.download_media(file=target)
+    except Exception as e:
+        log.warning("photo download failed chat=%s msg=%s: %s", chat_id, msg.id, e)
+        return ""
+    if not out or not os.path.exists(out):
+        return ""
+    return os.path.abspath(out)
 
 
 def dialog_index(dialogs) -> dict[str, object]:
@@ -54,7 +109,7 @@ BATCH_SIZE = 100
 
 
 async def sweep_account(client, account_key: str, cfg, db: Database, user_id: int | None = None,
-                         on_msg=None) -> SweepResult:
+                         on_msg=None, media_root: str | None = None) -> SweepResult:
     """One incremental sweep of a single account. Client must be connected.
 
     on_msg(msg_dict) is called for every newly-inserted message — the rpc
@@ -107,8 +162,16 @@ async def sweep_account(client, account_key: str, cfg, db: Database, user_id: in
                 if s:
                     sender = getattr(s, "username", None) or getattr(s, "first_name", None) or ""
                 ts = m.date.astimezone(CN_TZ).isoformat() if getattr(m, "date", None) else ""
+                mtype = media_kind(m)
+                mpath = ""
+                if mtype == "photo":
+                    # awaited inline per message — slower than pipelining but
+                    # the download is network-bound and the sweep is not hot;
+                    # per-message failure isolation is worth more than speed
+                    mpath = await capture_photo(m, media_root, chat_id)
                 pending_rows.append((
                     account_key, chat_id, title, m.id, sender, ts, (m.message or "")[:2000], flag,
+                    mtype, mpath,
                 ))
                 pending_meta.append({
                     "alert": flag,
@@ -121,6 +184,8 @@ async def sweep_account(client, account_key: str, cfg, db: Database, user_id: in
                         "ts": ts,
                         "text": (m.message or "")[:300],
                         "alert": flag,
+                        "media_type": mtype,
+                        "media_path": mpath,
                     },
                 })
                 if len(pending_rows) >= BATCH_SIZE:
@@ -245,7 +310,10 @@ class SweepEngine:
                     if not await client.is_user_authorized():
                         results.append(SweepResult(account=key, errors=["session not authorized"]))
                         continue
-                    r = await sweep_account(client, key, acfg, self.db, user_id=acc["user_id"])
+                    r = await sweep_account(
+                        client, key, acfg, self.db, user_id=acc["user_id"],
+                        media_root=self.paths.media_dir,
+                    )
                     results.append(r)
                 except Exception as e:
                     log.exception("sweep %s", key)

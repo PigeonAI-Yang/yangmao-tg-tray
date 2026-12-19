@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
+import { convertFileSrc } from '@tauri-apps/api/core'
 import { rpc } from '../rpc'
 import type { FeedMessage } from '../types'
 import SFTile, { type TileColor } from './ui/SFTile'
@@ -49,6 +50,35 @@ function Highlight({ text, query }: { text: string; query: string }) {
   )
 }
 
+function MediaThumb({ path }: { path: string }) {
+  const [zoom, setZoom] = useState(false)
+  const src = convertFileSrc(path)
+  return (
+    <>
+      <img
+        src={src}
+        alt=""
+        loading="lazy"
+        onClick={() => setZoom(true)}
+        className="mt-1.5 cursor-zoom-in rounded border border-ink-700/50 object-cover"
+        style={{ maxHeight: 200 }}
+        onError={(e) => {
+          // file deleted or unreadable — a broken-image icon is noise, hide it
+          ;(e.target as HTMLImageElement).style.display = 'none'
+        }}
+      />
+      {zoom && (
+        <div
+          className="fixed inset-0 z-50 flex cursor-zoom-out items-center justify-center bg-black/80"
+          onClick={() => setZoom(false)}
+        >
+          <img src={src} alt="" className="max-h-[92vh] max-w-[92vw] rounded object-contain" />
+        </div>
+      )}
+    </>
+  )
+}
+
 function FeedItem({ m, query }: { m: FeedMessage; query: string }) {
   const [open, setOpen] = useState(false)
   const long = m.text.length > 90
@@ -91,6 +121,12 @@ function FeedItem({ m, query }: { m: FeedMessage; query: string }) {
           </button>
         )}
       </div>
+      {m.media_path ? <MediaThumb path={m.media_path} /> : null}
+      {!m.media_path && m.media_type ? (
+        <div className="mt-0.5 text-[10px] text-zinc-600">
+          {m.media_type === 'photo' ? '[图片下载失败]' : `[${m.media_type}]`}
+        </div>
+      ) : null}
     </div>
   )
 }

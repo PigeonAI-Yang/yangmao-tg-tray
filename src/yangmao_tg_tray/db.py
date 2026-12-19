@@ -62,10 +62,12 @@ CREATE TRIGGER IF NOT EXISTS msgs_fts_upd AFTER UPDATE ON msgs BEGIN
 END;
 """
 
-INSERT_MSG_SQL = """INSERT OR IGNORE INTO msgs(account,chat_id,chat_title,msg_id,sender,ts,text,alert)
-                   VALUES(?,?,?,?,?,?,?,?)"""
+INSERT_MSG_SQL = (
+    "INSERT OR IGNORE INTO msgs(account,chat_id,chat_title,msg_id,sender,ts,text,alert,media_type,media_path)"
+    " VALUES(?,?,?,?,?,?,?,?,?,?)"
+)
 
-MSG_COLS = "id, account, chat_id, chat_title, msg_id, sender, ts, text, alert"
+MSG_COLS = "id, account, chat_id, chat_title, msg_id, sender, ts, text, alert, media_type, media_path"
 
 
 class Database:
@@ -81,7 +83,22 @@ class Database:
             self.con.executescript(SCHEMA)
             self.con.commit()
             self._migrate_tz_to_cst()
+            self._migrate_media_columns()
             self._migrate_v03()
+
+    def _migrate_media_columns(self) -> None:
+        """msgs gains media_type / media_path for the photo-capture pipeline.
+
+        Idempotent ALTER on live databases — CREATE TABLE only covers fresh
+        files, and a column that already exists in either form must never
+        raise. Values stay NULL on pre-existing rows: media capture starts
+        at insert time, there is nothing to backfill.
+        """
+        cols = {r[1] for r in self.con.execute("PRAGMA table_info(msgs)").fetchall()}
+        for col in ("media_type", "media_path"):
+            if col not in cols:
+                self.con.execute(f"ALTER TABLE msgs ADD COLUMN {col} TEXT")
+        self.con.commit()
 
     def _migrate_v03(self) -> None:
         """One-shot: DESC ts index + FTS5 trigram mirror with sync triggers.
@@ -233,12 +250,15 @@ class Database:
         ts: str,
         text: str,
         alert: int,
+        media_type: str | None = None,
+        media_path: str | None = None,
     ) -> bool:
         """Insert one message. Returns True if it was new."""
         with self._lock:
             cur = self.con.execute(
                 INSERT_MSG_SQL,
-                (account, chat_id, chat_title, msg_id, sender, ts, text, alert),
+                (account, chat_id, chat_title, msg_id, sender, ts, text, alert,
+                 media_type or "", media_path or ""),
             )
             self.con.commit()
             return cur.rowcount > 0
@@ -246,14 +266,18 @@ class Database:
     def insert_msgs_batch(self, rows: list[tuple]) -> list[bool]:
         """Insert many rows inside ONE transaction — single commit at the end.
 
-        rows: (account, chat_id, chat_title, msg_id, sender, ts, text, alert)
-        tuples. Returns per-row inserted flags (False = dedup-hit, row existed).
+        rows: 8- or 10-tuples (account, chat_id, chat_title, msg_id, sender,
+        ts, text, alert[, media_type, media_path]) — 8-tuples stay valid so
+        callers built before the media columns do not break. Returns per-row
+        inserted flags (False = dedup-hit, row existed).
         FTS sync happens inside the same transaction via the msgs_fts triggers.
         """
         flags: list[bool] = []
         with self._lock:
             try:
                 for r in rows:
+                    if len(r) == 8:
+                        r = (*r, "", "")
                     cur = self.con.execute(INSERT_MSG_SQL, r)
                     flags.append(cur.rowcount > 0)
                 self.con.commit()

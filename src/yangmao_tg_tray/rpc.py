@@ -560,6 +560,7 @@ class RpcServer:
                     await sweep_account(
                         client, account_key, acfg, self.db,
                         user_id=acc["user_id"], on_msg=collected.append,
+                        media_root=self.paths.media_dir,
                     )
             finally:
                 try:
@@ -599,7 +600,7 @@ class RpcServer:
                         continue
                     r = await sweep_account(
                         client, key, acfg, self.db, user_id=acc["user_id"],
-                        on_msg=collected.append,
+                        on_msg=collected.append, media_root=self.paths.media_dir,
                     )
                     results.append({"account": key, "scanned": r.scanned, "new": r.new,
                                     "alerts": r.alerts, "errors": r.errors})

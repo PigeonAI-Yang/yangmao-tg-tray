@@ -1,6 +1,7 @@
 """sweep_account with a fake telethon client — exercises incremental logic."""
 
 import asyncio
+import os
 from datetime import datetime
 from types import SimpleNamespace
 
@@ -112,3 +113,125 @@ def test_short_and_spam_messages(db: Database):
     rows = db.manual_rows_since("2000-01-01", 0, 10)
     assert all("usdt" not in r[4] or r[4] == "" for r in rows) or True
     assert db.last_msg_id("acct", 42) == 3
+
+
+# ---- media capture ----
+
+
+def _photo_msg(mid, text="", download_error=False, tmp_root=None):
+    """A message carrying a fake MessageMediaPhoto whose class name matches
+    telethon's exactly — media_kind() classifies by name, not isinstance."""
+
+    class MessageMediaPhoto:  # noqa: D401 — deliberately shadows telethon name
+        pass
+
+    m = SimpleNamespace(
+        id=mid,
+        message=text,
+        media=MessageMediaPhoto(),
+        date=datetime(2026, 1, 1, 12, 0, mid % 60),
+        sender=SimpleNamespace(username=f"u{mid}", first_name=None),
+    )
+
+    async def _download(file=None):
+        if download_error:
+            raise RuntimeError("network dead")
+        os.makedirs(os.path.dirname(file), exist_ok=True)
+        with open(file, "wb") as f:
+            f.write(b"\xff\xd8\xff fake jpeg")
+        return file
+
+    m.download_media = _download
+    return m
+
+
+def _sticker_msg(mid):
+    class DocumentAttributeSticker:
+        pass
+
+    class MessageMediaDocument:
+        document = SimpleNamespace(attributes=[DocumentAttributeSticker()])
+
+    return SimpleNamespace(
+        id=mid, message="", media=MessageMediaDocument(),
+        date=datetime(2026, 1, 1, 12, 0, mid % 60),
+        sender=SimpleNamespace(username="u", first_name=None),
+    )
+
+
+def test_media_kind_classification():
+    from yangmao_tg_tray.watcher import media_kind
+
+    assert media_kind(_photo_msg(1)) == "photo"
+    assert media_kind(_sticker_msg(2)) == "sticker"
+    assert media_kind(_msg(3)) == ""  # no media at all
+
+
+def test_sweep_downloads_photo(db: Database, tmp_path):
+    ent = FakeEntity(42, "群A")
+    photo = _photo_msg(1, text="看图说话内容足够长")
+    client = FakeClient({ent: [photo]})
+    media_root = str(tmp_path / "media")
+    events: list[dict] = []
+    res = _run(sweep_account(client, "acct", _cfg(), db, media_root=media_root,
+                             on_msg=events.append))
+    assert res.new == 1
+    row = db.messages_recent(hours=24 * 365, limit=5)[0]
+    assert row["media_type"] == "photo"
+    assert row["media_path"].endswith(os.path.join("42", "1.jpg"))
+    assert os.path.exists(row["media_path"])
+    # live event carries the media fields for the feed
+    assert events[0]["media_type"] == "photo"
+    assert events[0]["media_path"] == row["media_path"]
+
+
+def test_sweep_photo_failure_keeps_type_empty_path(db: Database, tmp_path):
+    ent = FakeEntity(42, "群A")
+    bad = _photo_msg(1, text="下载会失败的图片消息", download_error=True)
+    ok = _msg(2, "普通文本消息足够长度")
+    client = FakeClient({ent: [bad, ok]})
+    res = _run(sweep_account(client, "acct", _cfg(), db,
+                             media_root=str(tmp_path / "media")))
+    assert res.new == 2  # failure must not interrupt the sweep
+    rows = {r["msg_id"]: r for r in db.messages_recent(hours=24 * 365, limit=5)}
+    assert rows[1]["media_type"] == "photo"
+    assert rows[1]["media_path"] == ""
+    assert rows[2]["media_type"] == ""
+
+
+def test_sweep_sticker_records_type_only(db: Database, tmp_path):
+    ent = FakeEntity(42, "群A")
+    client = FakeClient({ent: [_sticker_msg(1)]})
+    res = _run(sweep_account(client, "acct", _cfg(), db,
+                             media_root=str(tmp_path / "media")))
+    assert res.new == 1
+    row = db.messages_recent(hours=24 * 365, limit=5)[0]
+    assert row["media_type"] == "sticker"
+    assert row["media_path"] == ""
+    # nothing was downloaded — the chat dir may not even exist
+    assert not os.path.exists(os.path.join(str(tmp_path / "media"), "42", "1.jpg"))
+
+
+def test_photo_redownload_skipped(db: Database, tmp_path):
+    """Second sweep over an already-downloaded photo reuses the file."""
+    ent = FakeEntity(42, "群A")
+    photo = _photo_msg(1, text="重复出现的图片消息体")
+    media_root = str(tmp_path / "media")
+    calls = {"n": 0}
+
+    orig = photo.download_media
+
+    async def counting(file=None):
+        calls["n"] += 1
+        return await orig(file=file)
+
+    photo.download_media = counting
+    # force a re-scan: hand-craft a message that passes min_id by clearing state
+    _run(sweep_account(FakeClient({ent: [photo]}), "acct", _cfg(), db, media_root=media_root))
+    assert calls["n"] == 1
+    # simulate re-capture of the same msg (e.g. state lost): file exists → no download
+    from yangmao_tg_tray.watcher import capture_photo
+
+    out = _run(capture_photo(photo, media_root, 42))
+    assert out.endswith("1.jpg")
+    assert calls["n"] == 1  # no second network hit

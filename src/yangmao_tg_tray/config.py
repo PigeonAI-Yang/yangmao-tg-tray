@@ -60,10 +60,15 @@ class Paths:
     def exports_dir(self) -> str:
         return os.path.join(self.root, "exports")
 
+    @property
+    def media_dir(self) -> str:
+        return os.path.join(self.root, "media")
+
     def ensure(self) -> None:
         os.makedirs(self.accounts_dir, exist_ok=True)
         os.makedirs(self.reports_dir, exist_ok=True)
         os.makedirs(self.exports_dir, exist_ok=True)
+        os.makedirs(self.media_dir, exist_ok=True)
 
 
 DEFAULT_CONFIG = {
