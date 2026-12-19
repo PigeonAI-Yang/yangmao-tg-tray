@@ -2,6 +2,11 @@ import { useEffect, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { rpc } from '../rpc'
 import type { Account, AppConfig } from '../types'
+import { GlyphClose, GlyphGear } from './ui/glyphs'
+
+function sliderFill(min: number, max: number, v: number) {
+  return { '--fill': `${((v - min) / (max - min)) * 100}%` } as React.CSSProperties
+}
 
 export default function SettingsModal({
   onClose,
@@ -104,12 +109,23 @@ export default function SettingsModal({
   }
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-      <div className="card max-h-[90vh] w-[480px] overflow-y-auto p-6 shadow-2xl">
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/45 backdrop-blur-sm">
+      <div className="alert-panel max-h-[90vh] w-[480px] overflow-y-auto rounded-[13px] p-6" style={{ animation: 'mac-pop 180ms cubic-bezier(0.34,1.4,0.44,1) backwards' }}>
         <div className="flex items-center justify-between">
-          <h2 className="text-base font-semibold">设置</h2>
-          <button className="btn-ghost px-2 py-1 text-lg leading-none" onClick={onClose}>
-            ×
+          <h2 className="flex items-center gap-2 text-[15px] font-semibold tracking-tight text-label-primary">
+            <svg width="14" height="14" viewBox="0 0 20 20" className="text-label-secondary" fill="currentColor" aria-hidden="true">
+              <GlyphGear />
+            </svg>
+            设置
+          </h2>
+          <button
+            className="focus-mac grid h-6 w-6 place-items-center rounded-full text-label-tertiary transition-colors hover:bg-white/10 hover:text-label-primary"
+            onClick={onClose}
+            aria-label="关闭"
+          >
+            <svg width="9" height="9" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+              <GlyphClose />
+            </svg>
           </button>
         </div>
 
@@ -140,20 +156,22 @@ export default function SettingsModal({
               disabled={proxyType === 'none'}
             />
           </div>
-          <div className="mt-2 flex items-center gap-3">
-            <button className="btn text-xs" onClick={testProxy} disabled={testing}>
+          <div className="mt-2.5 flex items-center gap-3">
+            <button className="btn focus-mac px-3 py-1 text-[12px]" onClick={testProxy} disabled={testing}>
               {testing ? '测试中…' : '测试连接'}
             </button>
             {testResult && (
-              <span className={`text-xs ${testResult.startsWith('连接成功') ? 'text-ok' : 'text-bad'}`}>
+              <span className={`text-[12px] ${testResult.startsWith('连接成功') ? 'text-mac-green' : 'text-mac-redtext'}`}>
                 {testResult}
               </span>
             )}
           </div>
         </section>
 
-        <section className="mt-6">
-          <div className="label">巡扫间隔 — {intervalMin} 分钟</div>
+        <div className="my-5 h-px" style={{ background: 'rgba(255,255,255,0.07)' }} />
+
+        <section>
+          <div className="label">巡扫间隔 — <span className="text-label-primary">{intervalMin}</span> 分钟</div>
           <input
             type="range"
             min={5}
@@ -161,9 +179,10 @@ export default function SettingsModal({
             step={5}
             value={intervalMin}
             onChange={(e) => setIntervalMin(Number(e.target.value))}
-            className="mt-2 w-full accent-accent"
+            className="mac-slider mt-3 w-full"
+            style={sliderFill(5, 60, intervalMin)}
           />
-          <div className="flex justify-between text-[10px] text-zinc-600">
+          <div className="mt-1 flex justify-between text-[10px] text-label-tertiary">
             <span>5</span>
             <span>15</span>
             <span>30</span>
@@ -171,7 +190,9 @@ export default function SettingsModal({
           </div>
         </section>
 
-        <section className="mt-6">
+        <div className="my-5 h-px" style={{ background: 'rgba(255,255,255,0.07)' }} />
+
+        <section>
           <div className="label">日报时间</div>
           <div className="mt-2 flex items-center gap-3">
             <input type="time" className="input" value={time1} onChange={(e) => setTime1(e.target.value)} />
@@ -179,8 +200,10 @@ export default function SettingsModal({
           </div>
         </section>
 
-        <section className="mt-6">
-          <div className="label">消息流保留条数 — {feedRetention}</div>
+        <div className="my-5 h-px" style={{ background: 'rgba(255,255,255,0.07)' }} />
+
+        <section>
+          <div className="label">消息流保留条数 — <span className="text-label-primary">{feedRetention}</span></div>
           <input
             type="range"
             min={50}
@@ -188,11 +211,14 @@ export default function SettingsModal({
             step={50}
             value={feedRetention}
             onChange={(e) => setFeedRetention(Number(e.target.value))}
-            className="mt-2 w-full accent-accent"
+            className="mac-slider mt-3 w-full"
+            style={sliderFill(50, 500, feedRetention)}
           />
         </section>
 
-        <section className="mt-6">
+        <div className="my-5 h-px" style={{ background: 'rgba(255,255,255,0.07)' }} />
+
+        <section>
           <div className="label">批量加群</div>
           <textarea
             className="input mt-2 h-24 w-full resize-none font-mono text-xs leading-relaxed"
@@ -201,14 +227,14 @@ export default function SettingsModal({
             placeholder={'每行一个群链接\nhttps://t.me/linuxdo\nhttps://t.me/+AbCdEfGh  （邀请链接也支持）\n@somechannel'}
           />
           <div className="mt-2 flex flex-wrap gap-2">
-            {accounts.length === 0 && <span className="text-xs text-zinc-600">暂无账号</span>}
+            {accounts.length === 0 && <span className="text-[12px] text-label-tertiary">暂无账号</span>}
             {accounts.map((a) => (
               <label
                 key={a.user_id}
                 className={`flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors ${
                   joinSelected.has(a.user_id)
-                    ? 'border-accent bg-accent/20 text-accent-bright'
-                    : 'border-ink-600 text-zinc-400'
+                    ? 'border-mac-blue/70 bg-mac-blue/20 text-mac-bluebright'
+                    : 'border-white/10 text-label-secondary'
                 }`}
               >
                 <input
@@ -223,7 +249,7 @@ export default function SettingsModal({
           </div>
           <div className="mt-2 flex items-center gap-3">
             <button
-              className="btn text-xs"
+              className="btn focus-mac px-3 py-1 text-[12px]"
               onClick={runBatchJoin}
               disabled={joinBusy || joinSelected.size === 0 || !joinLinks.trim()}
             >
@@ -231,17 +257,17 @@ export default function SettingsModal({
             </button>
           </div>
           {joinResults && (
-            <div className="mt-2 max-h-36 overflow-y-auto rounded-lg bg-ink-800 p-2.5 font-mono text-[11px] leading-relaxed">
+            <div className="mt-2 max-h-36 overflow-y-auto rounded-lg p-2.5 font-mono text-[11px] leading-relaxed" style={{ background: 'rgba(255,255,255,0.06)', boxShadow: 'inset 0 0 0 0.5px rgba(255,255,255,0.06)' }}>
               {Object.entries(joinResults).map(([acc, res]) => (
                 <div key={acc}>
-                  <span className="text-accent-bright">[{acc}]</span>{' '}
+                  <span className="text-mac-bluebright">[{acc}]</span>{' '}
                   {'error' in res ? (
-                    <span className="text-bad">{String(res.error)}</span>
+                    <span className="text-mac-redtext">{String(res.error)}</span>
                   ) : (
                     Object.entries(res as Record<string, string>).map(([link, status]) => (
                       <div key={link} className="pl-3">
-                        <span className="text-zinc-500">{link.slice(0, 42)}</span>{' '}
-                        <span className={status === 'joined' || status === 'already in' ? 'text-ok' : 'text-bad'}>
+                        <span className="text-label-tertiary">{link.slice(0, 42)}</span>{' '}
+                        <span className={status === 'joined' || status === 'already in' ? 'text-mac-green' : 'text-mac-redtext'}>
                           {status}
                         </span>
                       </div>
@@ -253,14 +279,21 @@ export default function SettingsModal({
           )}
         </section>
 
-        <section className="mt-6">
+        
+        <div className="my-5 h-px" style={{ background: 'rgba(255,255,255,0.07)' }} />
+
+        <section>
+
           <div className="label">数据目录</div>
           <div className="mt-2 flex items-center gap-2">
-            <code className="min-w-0 flex-1 truncate rounded-lg bg-ink-800 px-3 py-1.5 font-mono text-xs text-zinc-400">
+            <code
+              className="min-w-0 flex-1 truncate rounded-lg px-3 py-1.5 font-mono text-[11px] text-label-secondary"
+              style={{ background: 'rgba(255,255,255,0.06)', boxShadow: 'inset 0 0 0 0.5px rgba(255,255,255,0.06)' }}
+            >
               {cfg?.data_dir ?? '…'}
             </code>
             <button
-              className="btn shrink-0 text-xs"
+              className="btn focus-mac shrink-0 px-3 py-1 text-[12px]"
               onClick={() => cfg && invoke('open_data_dir').catch(() => undefined)}
             >
               打开
@@ -268,11 +301,11 @@ export default function SettingsModal({
           </div>
         </section>
 
-        <div className="mt-7 flex justify-end gap-2">
-          <button className="btn-ghost" onClick={onClose}>
+        <div className="mt-7 flex justify-end gap-2.5">
+          <button className="btn focus-mac" onClick={onClose}>
             取消
           </button>
-          <button className="btn-primary" onClick={save}>
+          <button className="btn btn-primary focus-mac" onClick={save}>
             保存
           </button>
         </div>

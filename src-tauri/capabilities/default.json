@@ -3,5 +3,17 @@
   "identifier": "default",
   "description": "default window capabilities",
   "windows": ["main"],
-  "permissions": ["core:default", "core:window:default", "core:webview:default", "core:event:default", "core:tray:default", "opener:default"]
+  "permissions": [
+    "core:default",
+    "core:window:default",
+    "core:window:allow-minimize",
+    "core:window:allow-maximize",
+    "core:window:allow-unmaximize",
+    "core:window:allow-is-maximized",
+    "core:window:allow-close",
+    "core:webview:default",
+    "core:event:default",
+    "core:tray:default",
+    "opener:default"
+  ]
 }

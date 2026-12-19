@@ -1,3 +1,16 @@
+@import '@fontsource-variable/inter';
+
+/* latin fallback preloaded so the chain is warm even when a system SF/Segoe
+   face serves most glyphs — the file is served with the app, no CDN */
+@font-face {
+  font-family: 'Inter Variable';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  font-stretch: 100%;
+  src: url('../node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2') format('woff2-variations');
+}
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -6,41 +19,337 @@
   color-scheme: dark;
 }
 
+/* wallpaper-grade colour wash behind every vibrancy surface —
+   the blur needs something soft to refract */
 body {
-  @apply bg-ink-950 text-zinc-200 antialiased;
-  font-feature-settings: 'cv02', 'cv03';
+  @apply bg-[#1d1d22] text-label-primary antialiased;
+  font-feature-settings: 'cv02', 'cv03', 'tnum';
 }
 
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(58% 42% at 12% -6%, rgba(10, 132, 255, 0.16), transparent 62%),
+    radial-gradient(46% 38% at 96% 4%, rgba(191, 90, 242, 0.11), transparent 60%),
+    radial-gradient(52% 48% at 50% 112%, rgba(100, 210, 255, 0.09), transparent 62%),
+    linear-gradient(180deg, #20202a 0%, #1d1d22 46%, #1b1b20 100%);
+}
+
+/* ── macOS scrollbar: thin, translucent, rounded, no track ───────── */
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
 ::-webkit-scrollbar-thumb {
-  @apply bg-ink-600 rounded-full;
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 8px;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.26);
+  background-clip: padding-box;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 
 @layer components {
+  /* ── vibrancy material: blur(20px) saturate(1.8) + translucent fill + 1px inner highlight ── */
+  .vibrancy {
+    backdrop-filter: blur(20px) saturate(1.8);
+    -webkit-backdrop-filter: blur(20px) saturate(1.8);
+    box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.05);
+  }
+
+  .hairline {
+    border-color: rgba(255, 255, 255, 0.08);
+  }
+
+  /* content card — semi-opaque so scrolling text under it never blurs the GPU */
   .card {
-    @apply bg-ink-850 border border-ink-700/60 rounded-xl;
+    @apply rounded-xl border bg-white/[0.045];
+    border-color: rgba(255, 255, 255, 0.08);
+    box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.04);
+    transition:
+      transform 150ms cubic-bezier(0.25, 0.1, 0.25, 1),
+      background-color 150ms cubic-bezier(0.25, 0.1, 0.25, 1),
+      border-color 150ms cubic-bezier(0.25, 0.1, 0.25, 1);
   }
+  .card-hoverable:hover {
+    transform: translateY(-2px);
+    background-color: rgba(255, 255, 255, 0.065);
+  }
+
+  /* ── buttons: capsule, macos blue primary, tinted-grey secondary ── */
   .btn {
-    @apply px-3 py-1.5 rounded-lg text-sm font-medium transition-colors
-           bg-ink-700/70 hover:bg-ink-600 text-zinc-200 border border-ink-600/50;
+    @apply inline-flex select-none items-center justify-center gap-1.5 rounded-full px-3.5 py-1.5 text-[13px] font-medium;
+    background: rgba(255, 255, 255, 0.09);
+    color: #ececf2;
+    box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.1);
+    transition:
+      background-color 150ms cubic-bezier(0.25, 0.1, 0.25, 1),
+      color 150ms cubic-bezier(0.25, 0.1, 0.25, 1),
+      transform 100ms cubic-bezier(0.25, 0.1, 0.25, 1),
+      box-shadow 150ms cubic-bezier(0.25, 0.1, 0.25, 1);
   }
+  .btn:hover {
+    background: rgba(255, 255, 255, 0.145);
+  }
+  .btn:active {
+    transform: scale(0.97);
+  }
+  .btn:disabled {
+    opacity: 0.45;
+    pointer-events: none;
+  }
+
   .btn-primary {
-    @apply btn bg-accent hover:bg-accent-bright text-white border-accent/60;
+    background: #0071e3;
+    color: #ffffff;
+    box-shadow:
+      inset 0 0 0 0.5px rgba(255, 255, 255, 0.18),
+      inset 0 1px 0 0 rgba(255, 255, 255, 0.22);
   }
+  .btn-primary:hover {
+    background: #1588f5;
+  }
+
   .btn-ghost {
-    @apply px-3 py-1.5 rounded-lg text-sm text-zinc-400 hover:text-zinc-100 hover:bg-ink-700/50 transition-colors;
+    @apply inline-flex select-none items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[13px];
+    color: #a3a3ae;
+    transition:
+      background-color 150ms cubic-bezier(0.25, 0.1, 0.25, 1),
+      color 150ms cubic-bezier(0.25, 0.1, 0.25, 1);
   }
+  .btn-ghost:hover {
+    background: rgba(255, 255, 255, 0.07);
+    color: #f2f2f7;
+  }
+
+  /* ── inputs ── */
   .input {
-    @apply bg-ink-800 border border-ink-600 rounded-lg px-3 py-1.5 text-sm text-zinc-100
-           placeholder-zinc-500 focus:outline-none focus:border-accent/70;
+    @apply rounded-lg px-3 py-1.5 text-[13px] text-label-primary;
+    background: rgba(255, 255, 255, 0.07);
+    box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.1);
+    transition: box-shadow 150ms cubic-bezier(0.25, 0.1, 0.25, 1);
   }
+  .input::placeholder {
+    color: #71717c;
+  }
+  .input:focus {
+    outline: none;
+    box-shadow:
+      inset 0 0 0 0.5px rgba(10, 132, 255, 0.85),
+      0 0 0 3.5px rgba(10, 132, 255, 0.28);
+  }
+  .input:disabled {
+    opacity: 0.4;
+  }
+
+  select.input {
+    appearance: none;
+    padding-right: 26px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23a3a3ae' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 9px center;
+  }
+
   .label {
-    @apply text-xs uppercase tracking-wider text-zinc-500 font-medium;
+    @apply text-[11px] font-semibold text-label-tertiary;
+  }
+
+  /* macOS focus ring for interactive elements */
+  .focus-mac:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 3.5px rgba(10, 132, 255, 0.35);
+  }
+
+  /* rise-in — scroll/entry fade-up, one-shot */
+  .rise-in {
+    animation: mac-rise 220ms cubic-bezier(0.25, 0.1, 0.25, 1) backwards;
+  }
+
+  /* macOS alert panel material */
+  .alert-panel {
+    background: rgba(41, 41, 48, 0.78);
+    backdrop-filter: blur(24px) saturate(1.8);
+    -webkit-backdrop-filter: blur(24px) saturate(1.8);
+    box-shadow:
+      inset 0 1px 0 0 rgba(255, 255, 255, 0.08),
+      0 24px 64px rgba(0, 0, 0, 0.55),
+      0 0 0 0.5px rgba(255, 255, 255, 0.1);
+  }
+
+  /* markdown reader */
+  .md-body {
+    @apply text-[15px] leading-[1.7] text-label-primary/90;
+  }
+  .md-body h1 {
+    @apply mb-3 mt-7 text-[22px] font-bold tracking-tight text-label-primary first:mt-0;
+  }
+  .md-body h2 {
+    @apply mb-2.5 mt-6 text-[17px] font-semibold tracking-tight text-label-primary first:mt-0;
+  }
+  .md-body h3 {
+    @apply mb-2 mt-5 text-[15px] font-semibold text-label-primary first:mt-0;
+  }
+  .md-body h4 {
+    @apply mb-1.5 mt-4 text-[14px] font-semibold text-label-primary first:mt-0;
+  }
+  .md-body p {
+    @apply mb-3.5;
+  }
+  .md-body ul {
+    @apply mb-3.5 list-disc space-y-1.5 pl-6 marker:text-label-tertiary;
+  }
+  .md-body ol {
+    @apply mb-3.5 list-decimal space-y-1.5 pl-6 marker:text-label-tertiary;
+  }
+  .md-body a {
+    @apply text-mac-bluebright underline-offset-2 hover:underline;
+  }
+  .md-body strong {
+    @apply font-semibold text-label-primary;
+  }
+  .md-body em {
+    @apply italic;
+  }
+  .md-body code {
+    @apply rounded-[5px] px-1.5 py-0.5 font-mono text-[12.5px] text-mac-bluebright;
+    background: rgba(10, 132, 255, 0.12);
+  }
+  .md-body pre {
+    @apply mb-3.5 overflow-x-auto rounded-xl border p-4;
+    border-color: rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.04);
+  }
+  .md-body pre code {
+    @apply bg-transparent p-0 text-label-primary/90;
+    background: transparent;
+  }
+  .md-body blockquote {
+    @apply mb-3.5 border-l-[3px] border-mac-blue/60 pl-4 text-label-secondary;
+  }
+  .md-body hr {
+    margin: 1.5rem 0;
+    border: none;
+    border-top: 0.5px solid rgba(255, 255, 255, 0.12);
+  }
+  .md-body table {
+    @apply mb-3.5 w-full border-collapse text-[13px];
+  }
+  .md-body th {
+    @apply border-b pb-2 text-left font-semibold text-label-primary;
+    border-color: rgba(255, 255, 255, 0.14);
+  }
+  .md-body td {
+    @apply border-b py-2 pr-4 align-top text-label-primary/85;
+    border-color: rgba(255, 255, 255, 0.07);
+  }
+}
+
+@keyframes mac-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes mac-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.94) translateY(6px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+/* macOS-style checkbox: rounded box, blue fill + white tick when on */
+input[type='checkbox'].mac-check {
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 4.5px;
+  background: rgba(255, 255, 255, 0.07);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.18);
+  cursor: pointer;
+  position: relative;
+  transition:
+    background-color 150ms cubic-bezier(0.25, 0.1, 0.25, 1),
+    box-shadow 150ms cubic-bezier(0.25, 0.1, 0.25, 1);
+}
+input[type='checkbox'].mac-check:checked {
+  background: #0a84ff;
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.2);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='8' viewBox='0 0 10 8'%3E%3Cpath d='M1 4.2L3.8 7L9 1' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: center;
+}
+input[type='checkbox'].mac-check:focus-visible {
+  outline: none;
+  box-shadow:
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.2),
+    0 0 0 3.5px rgba(10, 132, 255, 0.35);
+}
+
+/* macOS slider: thin blue-filled track, round white thumb */
+input[type='range'].mac-slider {
+  appearance: none;
+  height: 4px;
+  border-radius: 4px;
+  background: linear-gradient(
+    to right,
+    #0a84ff 0%,
+    #0a84ff var(--fill, 50%),
+    rgba(255, 255, 255, 0.14) var(--fill, 50%)
+  );
+  cursor: pointer;
+}
+input[type='range'].mac-slider::-webkit-slider-thumb {
+  appearance: none;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: #f5f5f7;
+  box-shadow:
+    0 1px 4px rgba(0, 0, 0, 0.5),
+    0 0 0 0.5px rgba(0, 0, 0, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.6);
+  transition: transform 100ms cubic-bezier(0.25, 0.1, 0.25, 1);
+}
+input[type='range'].mac-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.08);
+}
+input[type='range'].mac-slider:active::-webkit-slider-thumb {
+  transform: scale(1.14);
+}
+input[type='range'].mac-slider::-moz-range-thumb {
+  width: 17px;
+  height: 17px;
+  border: none;
+  border-radius: 50%;
+  background: #f5f5f7;
+  box-shadow:
+    0 1px 4px rgba(0, 0, 0, 0.5),
+    0 0 0 0.5px rgba(0, 0, 0, 0.22);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
   }
 }
