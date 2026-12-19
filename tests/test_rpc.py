@@ -113,3 +113,68 @@ def test_config_get(server):
     assert out["interval_min"] > 0
     assert out["data_dir"]
     assert out["proxy"]["type"] in ("none", "socks5", "http")
+
+
+# ---------- group autodiscovery candidates ----------
+
+def _seed_candidate(server, chat_id=77, title="新羊毛群", username=None, members=300):
+    server.db.upsert_candidates([(chat_id, title, username, members)])
+
+
+def test_candidates_list_empty(server):
+    out = run(server.candidates_list({}))
+    assert out == {"candidates": []}
+
+
+def test_candidates_approve_writes_watch_json(server):
+    import os
+    _seed_candidate(server)
+    out = run(server.candidates_approve({"chat_id": 77}))
+    assert out["ok"] is True
+    assert "新羊毛群" in out["watch"]
+    # candidate leaves the pending queue as watching
+    assert server.candidates_list and run(server.candidates_list({}))["candidates"] == []
+    row = server.db.get_candidate(77)
+    assert row["status"] == "watching"
+    # home watch.json carries the new group — the only copy we write
+    with open(server.paths.config_path, encoding="utf-8") as f:
+        saved = json.load(f)
+    assert "新羊毛群" in saved["watch"]
+    assert os.path.exists(server.paths.config_path)
+
+
+def test_candidates_approve_dedups_watch(server):
+    _seed_candidate(server)
+    run(server.watch_set({"account": None, "groups": ["新羊毛群"]}))
+    out = run(server.candidates_approve({"chat_id": 77}))
+    assert out["watch"].count("新羊毛群") == 1
+
+
+def test_candidates_ignore(server):
+    _seed_candidate(server, chat_id=88, title="广告群")
+    out = run(server.candidates_ignore({"chat_id": 88}))
+    assert out["ok"] is True
+    assert run(server.candidates_list({}))["candidates"] == []
+    row = server.db.get_candidate(88)
+    assert row["status"] == "ignored"
+    # ignored never returns to pending even if sighted again
+    server.db.upsert_candidates([(88, "广告群", None, 999)])
+    assert run(server.candidates_list({}))["candidates"] == []
+    assert server.db.get_candidate(88)["status"] == "ignored"
+
+
+def test_candidates_approve_unknown(server):
+    out = run(server.candidates_approve({"chat_id": 404}))
+    assert "error" in out
+
+
+def test_candidates_ignore_unknown(server):
+    out = run(server.candidates_ignore({"chat_id": 404}))
+    assert "error" in out
+
+
+def test_candidates_dispatch_registered(server, monkeypatch):
+    buf = _capture(monkeypatch)
+    run(server.handle(json.dumps({"id": 9, "method": "candidates_list", "params": {}})))
+    resp = _lines(buf)[0]
+    assert resp["ok"] is True

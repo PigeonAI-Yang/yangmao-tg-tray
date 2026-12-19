@@ -99,7 +99,65 @@ class SweepResult:
     scanned: int = 0
     new: int = 0
     alerts: int = 0
+    discovered: int = 0
     errors: list[str] = field(default_factory=list)
+
+
+# first sweep of a freshly-approved chat backfills at most this many
+# messages — a hot group otherwise dumps thousands of rows into the db
+# (and the feed) in one round
+FIRST_SWEEP_BACKFILL = 50
+
+
+def is_group_or_channel(ent) -> bool:
+    """Telethon entity type gate for autodiscovery: megagroups, gigagroups,
+    broadcast channels and basic-group Chats count; users/bots and
+    deactivated chats do not."""
+    if getattr(ent, "megagroup", None) or getattr(ent, "gigagroup", None) or getattr(ent, "broadcast", None):
+        return True
+    if type(ent).__name__ == "Chat" and not getattr(ent, "deactivated", False):
+        return True
+    return False
+
+
+def discover_candidates(dialogs, db: Database, watch: list[str], min_members: int = 20) -> int:
+    """Diff the account's full dialog list against what we already track.
+
+    A dialog becomes a candidate unless it is already on the effective watch
+    list (by title or username), already has a candidates row of ANY status
+    (the db upsert handles the refresh), or is a tiny group below
+    min_members — sub-20-member groups are almost all ad-pump shells.
+    """
+    watched = {str(w).strip().lower() for w in watch}
+    rows: list[tuple] = []
+    for d in dialogs:
+        ent = getattr(d, "entity", None)
+        if ent is None or not is_group_or_channel(ent):
+            continue
+        chat_id = getattr(ent, "id", 0)
+        if not chat_id:
+            continue
+        title = getattr(ent, "title", None)
+        username = getattr(ent, "username", None)
+        keys = {str(x).strip().lower() for x in (title, username, getattr(d, "name", None)) if x}
+        if keys & watched:
+            continue
+        members = getattr(ent, "participants_count", None)
+        # unknown member count passes — excluding blind would hide every
+        # broadcast channel, and discovery costs one row per chat
+        if isinstance(members, int) and members < min_members:
+            continue
+        rows.append((chat_id, title or "", username or "", members))
+    return db.upsert_candidates(rows)
+
+
+async def discover_account(client, db: Database, cfg) -> int:
+    """Autodiscovery pass over one account's dialogs. Runs even when the
+    account has no watch list yet — candidates must surface BEFORE anyone
+    configures watch entries, or there is nothing to approve."""
+    dialogs = await client.get_dialogs(limit=cfg.dialog_limit)
+    min_members = int(getattr(cfg, "candidate_min_members", 20))
+    return discover_candidates(dialogs, db, cfg.watch, min_members)
 
 
 # insert batching: rows buffer in memory and flush inside ONE transaction
@@ -119,6 +177,14 @@ async def sweep_account(client, account_key: str, cfg, db: Database, user_id: in
     alert_re, spam_re = compile_filters(cfg.alert_regex, cfg.spam_regex)
     dialogs = await client.get_dialogs(limit=cfg.dialog_limit)
     idx = dialog_index(dialogs)
+
+    # autodiscovery: every group/channel the account sits in that is neither
+    # watched nor previously recorded lands in the candidates table
+    try:
+        min_members = int(getattr(cfg, "candidate_min_members", 20))
+        res.discovered = discover_candidates(dialogs, db, cfg.watch, min_members)
+    except Exception as e:  # discovery failure must not kill the round
+        res.errors.append(f"discover: {e}")
 
     # insert buffer — flush() commits once per batch, per-row inserted flags
     # drive alert counting and the live-event stream after the fact
@@ -148,9 +214,12 @@ async def sweep_account(client, account_key: str, cfg, db: Database, user_id: in
         chat_id = getattr(entity, "id", 0)
         title = getattr(entity, "title", None) or getattr(entity, "first_name", None) or target
         min_id = db.last_msg_id(account_key, chat_id)
+        # a chat never swept before (freshly approved candidate) backfills
+        # only a shallow window instead of the full max_per_chat
+        per_chat_limit = min(cfg.max_per_chat, FIRST_SWEEP_BACKFILL) if min_id == 0 else cfg.max_per_chat
         top_id = min_id
         try:
-            async for m in client.iter_messages(entity, limit=cfg.max_per_chat, min_id=min_id):
+            async for m in client.iter_messages(entity, limit=per_chat_limit, min_id=min_id):
                 flag = 0
                 if getattr(m, "message", None):
                     c = classify(m.message, alert_re, spam_re, cfg.min_len)

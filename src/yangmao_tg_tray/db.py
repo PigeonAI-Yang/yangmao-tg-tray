@@ -42,6 +42,14 @@ CREATE TABLE IF NOT EXISTS settings(
     key    TEXT PRIMARY KEY,
     value  TEXT
 );
+CREATE TABLE IF NOT EXISTS candidates(
+    chat_id    INTEGER PRIMARY KEY,
+    title      TEXT,
+    username   TEXT,
+    members    INTEGER,
+    first_seen TEXT,
+    status     TEXT NOT NULL DEFAULT 'pending'
+);
 CREATE INDEX IF NOT EXISTS idx_msgs_account_ts ON msgs(account, ts);
 """
 
@@ -301,6 +309,62 @@ class Database:
                 (account, chat_id),
             ).fetchone()
         return int(r[0]) if r and r[0] is not None else 0
+
+    # ---- group autodiscovery candidates ----
+    def upsert_candidates(self, rows: list[tuple]) -> int:
+        """Insert freshly-discovered chats; refresh title/username/members of
+        rows already known. rows: (chat_id, title, username, members) tuples.
+        status and first_seen are never rewritten — an ignored or watching
+        chat stays out of the pending list on later sightings. Returns the
+        number of rows written (inserts + refreshes)."""
+        if not rows:
+            return 0
+        now = cn_now().isoformat(timespec="seconds")
+        n = 0
+        with self._lock:
+            try:
+                for chat_id, title, username, members in rows:
+                    cur = self.con.execute(
+                        """INSERT INTO candidates(chat_id,title,username,members,first_seen,status)
+                           VALUES(?,?,?,?,?,'pending')
+                           ON CONFLICT(chat_id) DO UPDATE SET
+                               title=excluded.title,
+                               username=excluded.username,
+                               members=excluded.members""",
+                        (chat_id, title, username, members, now),
+                    )
+                    n += cur.rowcount
+                self.con.commit()
+            except Exception:
+                self.con.rollback()
+                raise
+        return n
+
+    def list_candidates(self, status: str | None = "pending") -> list[dict]:
+        sql = "SELECT chat_id,title,username,members,first_seen,status FROM candidates"
+        params: tuple = ()
+        if status:
+            sql += " WHERE status=?"
+            params = (status,)
+        sql += " ORDER BY first_seen DESC, chat_id DESC"
+        with self._lock:
+            rows = self.con.execute(sql, params).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_candidate(self, chat_id: int) -> dict | None:
+        with self._lock:
+            r = self.con.execute(
+                "SELECT chat_id,title,username,members,first_seen,status FROM candidates WHERE chat_id=?",
+                (chat_id,),
+            ).fetchone()
+        return dict(r) if r else None
+
+    def set_candidate_status(self, chat_id: int, status: str) -> None:
+        with self._lock:
+            self.con.execute(
+                "UPDATE candidates SET status=? WHERE chat_id=?", (status, chat_id)
+            )
+            self.con.commit()
 
     def advance_state(self, account: str, chat_id: int, msg_id: int) -> None:
         with self._lock:

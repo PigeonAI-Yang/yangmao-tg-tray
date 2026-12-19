@@ -165,3 +165,29 @@ def test_media_cols_in_search_results(db):
     assert rows
     assert rows[0]["media_type"] == "video"
     assert "media_path" in rows[0]
+
+
+# ---------- group autodiscovery candidates ----------
+
+def test_candidate_upsert_refreshes_metadata(db):
+    db.upsert_candidates([(1, "群甲", "jiagroup", 100)])
+    row = db.get_candidate(1)
+    assert row["title"] == "群甲" and row["username"] == "jiagroup"
+    assert row["members"] == 100 and row["status"] == "pending"
+    first_seen = row["first_seen"]
+    # re-sighting refreshes title/members but keeps first_seen and status
+    db.upsert_candidates([(1, "群甲(新名)", "jiagroup", 120)])
+    row2 = db.get_candidate(1)
+    assert row2["title"] == "群甲(新名)" and row2["members"] == 120
+    assert row2["first_seen"] == first_seen
+    assert row2["status"] == "pending"
+
+
+def test_candidate_status_filter(db):
+    db.upsert_candidates([(1, "a", None, 50), (2, "b", None, 60), (3, "c", None, 70)])
+    db.set_candidate_status(2, "ignored")
+    db.set_candidate_status(3, "watching")
+    pending = db.list_candidates("pending")
+    assert [r["chat_id"] for r in pending] == [1]
+    everything = db.list_candidates(None)
+    assert len(everything) == 3

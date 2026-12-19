@@ -25,7 +25,7 @@ from .digest import write_report
 from .filters import classify, compile_filters
 from .listener import ListenerManager
 from .login_qr import LoginCancelled, LoginState, qr_login
-from .watcher import SweepEngine, new_client, sweep_account
+from .watcher import SweepEngine, discover_account, new_client, sweep_account
 
 # zh-CN Windows console defaults to GBK; without reconfigure the first CJK
 # character in a JSON payload raises UnicodeEncodeError and kills the whole
@@ -279,6 +279,17 @@ class RpcServer:
         acfg = self.cfg.account_cfg(key)
         return {"watch": acfg.watch}
 
+    def _persist_config(self) -> str | None:
+        """Write the in-memory config back to the home watch.json. Returns an
+        error string on failure. Note: only the home copy is written — the
+        three-replica sync is owned elsewhere."""
+        try:
+            with open(self.paths.config_path, "w", encoding="utf-8") as f:
+                json.dump(dict(self.cfg.raw), f, ensure_ascii=False, indent=2)
+        except OSError as e:
+            return str(e)
+        return None
+
     async def watch_set(self, params):
         key = params.get("account")
         groups = params.get("groups", [])
@@ -286,14 +297,42 @@ class RpcServer:
             self.cfg.raw.setdefault("accounts", {}).setdefault(key, {})["watch"] = groups
         else:
             self.cfg.raw["watch"] = groups
-        # persist to watch.json
-        out = dict(self.cfg.raw)
-        try:
-            with open(self.paths.config_path, "w", encoding="utf-8") as f:
-                json.dump(out, f, ensure_ascii=False, indent=2)
-        except OSError as e:
-            return {"error": str(e)}
+        err = self._persist_config()
+        if err:
+            return {"error": err}
         return {"watch": groups}
+
+    # ---------- group autodiscovery candidates ----------
+    async def candidates_list(self, params):
+        status = params.get("status", "pending")
+        return {"candidates": self.db.list_candidates(status)}
+
+    async def candidates_approve(self, params):
+        """Approve a discovered chat: its title joins the global watch list in
+        watch.json and the candidate leaves the pending queue."""
+        chat_id = int(params.get("chat_id", 0))
+        row = self.db.get_candidate(chat_id)
+        if row is None:
+            return {"error": "unknown candidate"}
+        name = row.get("title") or ("@" + row["username"] if row.get("username") else None)
+        if not name:
+            return {"error": "candidate has no title or username to watch"}
+        watch = list(self.cfg.raw.get("watch") or [])
+        if name not in watch:
+            watch.append(name)
+        self.cfg.raw["watch"] = watch
+        err = self._persist_config()
+        if err:
+            return {"error": err}
+        self.db.set_candidate_status(chat_id, "watching")
+        return {"ok": True, "watch": watch, "chat_id": chat_id}
+
+    async def candidates_ignore(self, params):
+        chat_id = int(params.get("chat_id", 0))
+        if self.db.get_candidate(chat_id) is None:
+            return {"error": "unknown candidate"}
+        self.db.set_candidate_status(chat_id, "ignored")
+        return {"ok": True, "chat_id": chat_id}
 
     async def reports_list(self, _params):
         """List generated digest files, newest first."""
@@ -590,20 +629,28 @@ class RpcServer:
             for acc in self.db.list_accounts():
                 key = str(acc.get("username") or acc.get("phone") or acc.get("user_id"))
                 acfg = self.account_cfg(key)
-                if not acfg.watch:
-                    continue
                 client = new_client(acc["session_path"], proxy=acfg.proxy)
                 try:
                     await client.connect()
                     if not await client.is_user_authorized():
                         results.append({"account": key, "error": "session not authorized"})
                         continue
+                    if not acfg.watch:
+                        # no watch list yet — still run the discovery pass so
+                        # new groups surface as candidates immediately
+                        try:
+                            n = await discover_account(client, self.db, acfg)
+                            results.append({"account": key, "discovered": n, "errors": []})
+                        except Exception as e:
+                            results.append({"account": key, "error": f"discover: {e}"})
+                        continue
                     r = await sweep_account(
                         client, key, acfg, self.db, user_id=acc["user_id"],
                         on_msg=collected.append, media_root=self.paths.media_dir,
                     )
                     results.append({"account": key, "scanned": r.scanned, "new": r.new,
-                                    "alerts": r.alerts, "errors": r.errors})
+                                    "alerts": r.alerts, "discovered": r.discovered,
+                                    "errors": r.errors})
                 except Exception as e:
                     results.append({"account": key, "error": str(e)})
                 finally:
@@ -674,6 +721,7 @@ class RpcServer:
         "report_generate", "report_times_get", "report_times_set",
         "proxy_get", "proxy_set", "proxy_test",
         "watch_get", "watch_set", "config_get", "shutdown",
+        "candidates_list", "candidates_approve", "candidates_ignore",
         "messages_recent", "feed_retention_set",
         "reports_list", "report_read",
         "messages_search", "account_stats", "join_chats", "export_digest_input",
