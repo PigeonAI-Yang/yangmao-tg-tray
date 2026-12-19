@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { rpc } from '../rpc'
-import type { AppConfig } from '../types'
+import type { Account, AppConfig } from '../types'
 import { GlyphClose, GlyphGear } from './ui/glyphs'
 
 function sliderFill(min: number, max: number, v: number) {
@@ -25,6 +25,12 @@ export default function SettingsModal({
   const [time1, setTime1] = useState('08:00')
   const [time2, setTime2] = useState('20:00')
   const [feedRetention, setFeedRetention] = useState(200)
+  // batch join: group links x selected accounts
+  const [accounts, setAccounts] = useState<Account[]>([])
+  const [joinLinks, setJoinLinks] = useState('')
+  const [joinSelected, setJoinSelected] = useState<Set<number>>(new Set())
+  const [joinBusy, setJoinBusy] = useState(false)
+  const [joinResults, setJoinResults] = useState<Record<string, Record<string, string> | { error: string }> | null>(null)
 
   useEffect(() => {
     rpc<AppConfig>('config_get')
@@ -39,7 +45,39 @@ export default function SettingsModal({
         setFeedRetention(c.feed_retention ?? 200)
       })
       .catch(() => undefined)
+    rpc<{ accounts: Account[] }>('accounts_list')
+      .then((r) => setAccounts(r.accounts))
+      .catch(() => undefined)
   }, [])
+
+  function toggleJoinAccount(uid: number) {
+    setJoinSelected((prev) => {
+      const next = new Set(prev)
+      if (next.has(uid)) next.delete(uid)
+      else next.add(uid)
+      return next
+    })
+  }
+
+  async function runBatchJoin() {
+    const links = joinLinks
+      .split('\n')
+      .map((s) => s.trim())
+      .filter(Boolean)
+    if (!links.length || joinSelected.size === 0) return
+    setJoinBusy(true)
+    setJoinResults(null)
+    try {
+      const r = await rpc<{ results: Record<string, Record<string, string>> }>('join_chats', {
+        links,
+        user_ids: [...joinSelected],
+      })
+      setJoinResults(r.results)
+    } catch (e) {
+      setJoinResults({ 错误: { error: (e as Error).message } })
+    }
+    setJoinBusy(false)
+  }
 
   async function testProxy() {
     setTesting(true)
@@ -181,6 +219,71 @@ export default function SettingsModal({
         <div className="my-5 h-px" style={{ background: 'rgba(255,255,255,0.07)' }} />
 
         <section>
+          <div className="label">批量加群</div>
+          <textarea
+            className="input mt-2 h-24 w-full resize-none font-mono text-xs leading-relaxed"
+            value={joinLinks}
+            onChange={(e) => setJoinLinks(e.target.value)}
+            placeholder={'每行一个群链接\nhttps://t.me/linuxdo\nhttps://t.me/+AbCdEfGh  （邀请链接也支持）\n@somechannel'}
+          />
+          <div className="mt-2 flex flex-wrap gap-2">
+            {accounts.length === 0 && <span className="text-[12px] text-label-tertiary">暂无账号</span>}
+            {accounts.map((a) => (
+              <label
+                key={a.user_id}
+                className={`flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors ${
+                  joinSelected.has(a.user_id)
+                    ? 'border-mac-blue/70 bg-mac-blue/20 text-mac-bluebright'
+                    : 'border-white/10 text-label-secondary'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  className="hidden"
+                  checked={joinSelected.has(a.user_id)}
+                  onChange={() => toggleJoinAccount(a.user_id)}
+                />
+                {a.display_name}
+              </label>
+            ))}
+          </div>
+          <div className="mt-2 flex items-center gap-3">
+            <button
+              className="btn focus-mac px-3 py-1 text-[12px]"
+              onClick={runBatchJoin}
+              disabled={joinBusy || joinSelected.size === 0 || !joinLinks.trim()}
+            >
+              {joinBusy ? '加入中…（每群间隔 1.5s 防风控）' : `对 ${joinSelected.size} 个账号执行加入`}
+            </button>
+          </div>
+          {joinResults && (
+            <div className="mt-2 max-h-36 overflow-y-auto rounded-lg p-2.5 font-mono text-[11px] leading-relaxed" style={{ background: 'rgba(255,255,255,0.06)', boxShadow: 'inset 0 0 0 0.5px rgba(255,255,255,0.06)' }}>
+              {Object.entries(joinResults).map(([acc, res]) => (
+                <div key={acc}>
+                  <span className="text-mac-bluebright">[{acc}]</span>{' '}
+                  {'error' in res ? (
+                    <span className="text-mac-redtext">{String(res.error)}</span>
+                  ) : (
+                    Object.entries(res as Record<string, string>).map(([link, status]) => (
+                      <div key={link} className="pl-3">
+                        <span className="text-label-tertiary">{link.slice(0, 42)}</span>{' '}
+                        <span className={status === 'joined' || status === 'already in' ? 'text-mac-green' : 'text-mac-redtext'}>
+                          {status}
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        
+        <div className="my-5 h-px" style={{ background: 'rgba(255,255,255,0.07)' }} />
+
+        <section>
+
           <div className="label">数据目录</div>
           <div className="mt-2 flex items-center gap-2">
             <code
