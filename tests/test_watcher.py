@@ -2,11 +2,11 @@
 
 import asyncio
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 from yangmao_tg_tray.db import Database
-from yangmao_tg_tray.watcher import dialog_index, sweep_account
+from yangmao_tg_tray.watcher import FIRST_SWEEP_BACKFILL, dialog_index, sweep_account
 
 
 class _Iter:
@@ -24,35 +24,47 @@ class _Iter:
 
 
 def _msg(mid, text="普通消息内容超过八字"):
+    # timedelta so callers can use ids past 59 without hitting the
+    # datetime seconds range
     return SimpleNamespace(
         id=mid,
         message=text,
-        date=datetime(2026, 1, 1, 12, 0, mid),
+        date=datetime(2026, 1, 1, 12, 0, 0) + timedelta(seconds=mid),
         sender=SimpleNamespace(username=f"u{mid}", first_name=None),
     )
 
 
 class FakeEntity:
-    def __init__(self, id, title):
+    def __init__(self, id, title, members=100):
         self.id = id
         self.title = title
         self.username = None
         self.first_name = None
+        self.megagroup = True  # passes the is_group_or_channel gate
+        self.participants_count = members
 
 
 class FakeClient:
-    """Records min_id calls; replays canned messages."""
+    """Records min_id/limit calls; replays canned messages. extra_dialogs
+    are entities the account sits in but that carry no canned messages —
+    the shape of a not-yet-watched group for autodiscovery."""
 
-    def __init__(self, msgs_by_entity):
+    def __init__(self, msgs_by_entity, extra_dialogs=()):
         self.msgs = msgs_by_entity
+        self.extra = list(extra_dialogs)
         self.calls = []
+        self.limits = []
 
     async def get_dialogs(self, limit=300):
-        return [SimpleNamespace(name=e.title, entity=e) for e in self.msgs]
+        entities = list(self.msgs) + self.extra
+        return [SimpleNamespace(name=e.title, entity=e) for e in entities]
 
     def iter_messages(self, entity, limit=None, min_id=0):
         self.calls.append(min_id)
-        msgs = [m for m in self.msgs[entity] if m.id > min_id]
+        self.limits.append(limit)
+        msgs = [m for m in self.msgs.get(entity, []) if m.id > min_id]
+        if limit:
+            msgs = msgs[:limit]  # telethon caps the page at `limit`
         return _Iter(msgs)
 
 
@@ -235,3 +247,75 @@ def test_photo_redownload_skipped(db: Database, tmp_path):
     out = _run(capture_photo(photo, media_root, 42))
     assert out.endswith("1.jpg")
     assert calls["n"] == 1  # no second network hit
+
+
+# ---------- group autodiscovery ----------
+
+def test_discovery_registers_unwatched_group(db: Database):
+    """A group the account sits in but that is not on the watch list lands
+    in candidates as pending; the watched one does not."""
+    watched = FakeEntity(42, "群A")
+    new_group = FakeEntity(77, "新羊毛群", members=300)
+    client = FakeClient({watched: [_msg(1)]}, extra_dialogs=[new_group])
+    res = _run(sweep_account(client, "acct", _cfg(), db))
+    assert res.discovered == 1
+    rows = db.list_candidates()
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["chat_id"] == 77
+    assert row["title"] == "新羊毛群"
+    assert row["members"] == 300
+    assert row["status"] == "pending"
+    assert row["first_seen"]
+
+
+def test_discovery_excludes_watched_and_tiny(db: Database):
+    tiny = FakeEntity(88, "广告小群", members=5)   # < 20 members → noise floor
+    watched = FakeEntity(42, "群A", members=500)
+    client = FakeClient({watched: [_msg(1)]}, extra_dialogs=[tiny, watched])
+    res = _run(sweep_account(client, "acct", _cfg(), db))
+    assert res.discovered == 0
+    assert db.list_candidates() == []
+
+
+def test_discovery_no_duplicate_rows(db: Database):
+    """Second sighting refreshes in place — no duplicate candidates rows."""
+    g = FakeEntity(99, "常驻群", members=150)
+    watched = FakeEntity(42, "群A")
+    client = FakeClient({watched: [_msg(1)]}, extra_dialogs=[g])
+    _run(sweep_account(client, "acct", _cfg(), db))
+    client2 = FakeClient({watched: [_msg(1)]}, extra_dialogs=[g])
+    _run(sweep_account(client2, "acct", _cfg(), db))
+    rows = db.list_candidates()
+    assert len(rows) == 1
+
+
+def test_discovery_users_and_bots_skipped(db: Database):
+    user_ent = SimpleNamespace(id=55, title=None, first_name="张三", username="zhangsan",
+                               megagroup=False, gigagroup=False, broadcast=False,
+                               participants_count=None)
+    ds = [SimpleNamespace(name="张三", entity=user_ent)]
+    from yangmao_tg_tray.watcher import discover_candidates
+    n = discover_candidates(ds, db, [], 20)
+    assert n == 0
+
+
+def test_first_sweep_backfill_capped(db: Database):
+    """A chat never swept before (min_id == 0) backfills at most 50 messages
+    instead of the full max_per_chat window."""
+    ent = FakeEntity(42, "群A")
+    client = FakeClient({ent: [_msg(i) for i in range(1, 400)]})
+    res = _run(sweep_account(client, "acct", _cfg(), db))
+    assert client.limits[0] == FIRST_SWEEP_BACKFILL == 50
+    assert res.new == 50
+
+
+def test_second_sweep_full_window(db: Database):
+    """Once the state row exists the cap lifts — normal max_per_chat applies."""
+    ent = FakeEntity(42, "群A")
+    cfg = _cfg()
+    client = FakeClient({ent: [_msg(1)]})
+    _run(sweep_account(client, "acct", cfg, db))
+    client2 = FakeClient({ent: [_msg(1), _msg(2)]})
+    _run(sweep_account(client2, "acct", cfg, db))
+    assert client2.limits[0] == cfg.max_per_chat

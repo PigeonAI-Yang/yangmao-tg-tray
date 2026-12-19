@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { rpc } from '../rpc'
-import type { Account, AppConfig } from '../types'
+import type { Account, AppConfig, Candidate } from '../types'
 import { GlyphClose, GlyphGear } from './ui/glyphs'
 
 function sliderFill(min: number, max: number, v: number) {
@@ -31,6 +31,26 @@ export default function SettingsModal({
   const [joinSelected, setJoinSelected] = useState<Set<number>>(new Set())
   const [joinBusy, setJoinBusy] = useState(false)
   const [joinResults, setJoinResults] = useState<Record<string, Record<string, string> | { error: string }> | null>(null)
+  // autodiscovery candidates: groups the accounts sit in but nobody watches
+  const [candidates, setCandidates] = useState<Candidate[]>([])
+  const [candBusy, setCandBusy] = useState<number | null>(null)
+
+  function refreshCandidates() {
+    rpc<{ candidates: Candidate[] }>('candidates_list')
+      .then((r) => setCandidates(r.candidates))
+      .catch(() => undefined)
+  }
+
+  async function decideCandidate(chatId: number, action: 'candidates_approve' | 'candidates_ignore') {
+    setCandBusy(chatId)
+    try {
+      await rpc(action, { chat_id: chatId })
+      setCandidates((prev) => prev.filter((c) => c.chat_id !== chatId))
+    } catch {
+      /* row stays — next refresh retries */
+    }
+    setCandBusy(null)
+  }
 
   useEffect(() => {
     rpc<AppConfig>('config_get')
@@ -48,6 +68,7 @@ export default function SettingsModal({
     rpc<{ accounts: Account[] }>('accounts_list')
       .then((r) => setAccounts(r.accounts))
       .catch(() => undefined)
+    refreshCandidates()
   }, [])
 
   function toggleJoinAccount(uid: number) {
@@ -214,6 +235,64 @@ export default function SettingsModal({
             className="mac-slider mt-3 w-full"
             style={sliderFill(50, 500, feedRetention)}
           />
+        </section>
+
+        <div className="my-5 h-px" style={{ background: 'rgba(255,255,255,0.07)' }} />
+
+        <section>
+          <div className="flex items-center justify-between">
+            <div className="label">群自动发现 — 候选{candidates.length ? `（${candidates.length}）` : ''}</div>
+            <button
+              className="focus-mac rounded px-2 py-0.5 text-[11px] text-label-tertiary transition-colors hover:bg-white/10 hover:text-label-primary"
+              onClick={refreshCandidates}
+            >
+              刷新
+            </button>
+          </div>
+          <div className="mt-1 text-[11px] leading-relaxed text-label-tertiary">
+            巡扫时自动对比账号所在群组与盯群名单，成员数 ≥ 20 的新群在此待审。
+          </div>
+          {candidates.length === 0 ? (
+            <div className="mt-2 text-[12px] text-label-tertiary">暂无待审群组</div>
+          ) : (
+            <ul className="mt-2 max-h-44 space-y-1.5 overflow-y-auto">
+              {candidates.map((c) => (
+                <li
+                  key={c.chat_id}
+                  className="rounded-lg px-3 py-2"
+                  style={{ background: 'rgba(255,255,255,0.06)', boxShadow: 'inset 0 0 0 0.5px rgba(255,255,255,0.06)' }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="truncate text-[12px] font-medium text-label-primary">
+                        {c.title || `@${c.username}` || c.chat_id}
+                        {c.username ? <span className="ml-1.5 text-label-tertiary">@{c.username}</span> : null}
+                      </div>
+                      <div className="mt-0.5 text-[10px] text-label-tertiary">
+                        {c.members ?? '?'} 成员 · 首次发现 {(c.first_seen || '').replace('T', ' ').slice(0, 19)}
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 gap-1.5">
+                      <button
+                        className="btn btn-primary focus-mac px-2.5 py-1 text-[11px]"
+                        disabled={candBusy === c.chat_id}
+                        onClick={() => decideCandidate(c.chat_id, 'candidates_approve')}
+                      >
+                        纳入监控
+                      </button>
+                      <button
+                        className="btn focus-mac px-2.5 py-1 text-[11px]"
+                        disabled={candBusy === c.chat_id}
+                        onClick={() => decideCandidate(c.chat_id, 'candidates_ignore')}
+                      >
+                        忽略
+                      </button>
+                    </div>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
         </section>
 
         <div className="my-5 h-px" style={{ background: 'rgba(255,255,255,0.07)' }} />

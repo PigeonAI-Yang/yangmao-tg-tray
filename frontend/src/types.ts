@@ -62,6 +62,15 @@ export interface FeedMessage {
   media_path?: string
 }
 
+export interface Candidate {
+  chat_id: number
+  title: string
+  username: string | null
+  members: number | null
+  first_seen: string
+  status: 'pending' | 'watching' | 'ignored'
+}
+
 export interface AccountStat {
   user_id: number
   account: string
