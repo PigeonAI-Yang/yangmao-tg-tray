@@ -47,6 +47,12 @@ class SweepResult:
     errors: list[str] = field(default_factory=list)
 
 
+# insert batching: rows buffer in memory and flush inside ONE transaction
+# every BATCH_SIZE inserts and once at sweep end — WAL fsync cost drops from
+# per-row to per-batch, which is what makes a 5000-row backfill cheap
+BATCH_SIZE = 100
+
+
 async def sweep_account(client, account_key: str, cfg, db: Database, user_id: int | None = None,
                          on_msg=None) -> SweepResult:
     """One incremental sweep of a single account. Client must be connected.
@@ -59,6 +65,26 @@ async def sweep_account(client, account_key: str, cfg, db: Database, user_id: in
     dialogs = await client.get_dialogs(limit=cfg.dialog_limit)
     idx = dialog_index(dialogs)
 
+    # insert buffer — flush() commits once per batch, per-row inserted flags
+    # drive alert counting and the live-event stream after the fact
+    pending_rows: list[tuple] = []
+    pending_meta: list[dict] = []
+
+    def flush() -> None:
+        if not pending_rows:
+            return
+        flags = db.insert_msgs_batch(pending_rows)
+        for meta, inserted in zip(pending_meta, flags, strict=True):
+            if not inserted:
+                continue
+            res.new += 1
+            if meta["alert"]:
+                res.alerts += 1
+            if on_msg is not None:
+                on_msg(meta["event"])
+        pending_rows.clear()
+        pending_meta.clear()
+
     for target in cfg.watch:
         entity = idx.get(target)
         if entity is None:
@@ -68,7 +94,6 @@ async def sweep_account(client, account_key: str, cfg, db: Database, user_id: in
         title = getattr(entity, "title", None) or getattr(entity, "first_name", None) or target
         min_id = db.last_msg_id(account_key, chat_id)
         top_id = min_id
-        count = 0
         try:
             async for m in client.iter_messages(entity, limit=cfg.max_per_chat, min_id=min_id):
                 flag = 0
@@ -82,31 +107,34 @@ async def sweep_account(client, account_key: str, cfg, db: Database, user_id: in
                 if s:
                     sender = getattr(s, "username", None) or getattr(s, "first_name", None) or ""
                 ts = m.date.astimezone(CN_TZ).isoformat() if getattr(m, "date", None) else ""
-                if db.insert_msg(
-                    account_key, chat_id, title, m.id, sender, ts, (m.message or "")[:2000], flag
-                ):
-                    count += 1
-                    if flag:
-                        res.alerts += 1
-                    if on_msg is not None:
-                        on_msg({
-                            "account": account_key,
-                            "chat_id": chat_id,
-                            "chat_title": title,
-                            "msg_id": m.id,
-                            "sender": sender,
-                            "ts": ts,
-                            "text": (m.message or "")[:300],
-                            "alert": flag,
-                        })
+                pending_rows.append((
+                    account_key, chat_id, title, m.id, sender, ts, (m.message or "")[:2000], flag,
+                ))
+                pending_meta.append({
+                    "alert": flag,
+                    "event": {
+                        "account": account_key,
+                        "chat_id": chat_id,
+                        "chat_title": title,
+                        "msg_id": m.id,
+                        "sender": sender,
+                        "ts": ts,
+                        "text": (m.message or "")[:300],
+                        "alert": flag,
+                    },
+                })
+                if len(pending_rows) >= BATCH_SIZE:
+                    flush()
                 if m.id > top_id:
                     top_id = m.id
                 res.scanned += 1
-            res.new += count
+            flush()  # end-of-chat: state advance must not outrun its inserts
             if top_id > min_id:
                 db.advance_state(account_key, chat_id, top_id)
         except Exception as e:  # per-chat failure must not kill the round
             res.errors.append(f"{target}: {e}")
+
+    flush()  # sweep-end flush — nothing stays buffered past the round
 
     if user_id is not None:
         ts = db.last_ts(account_key) or cn_now().isoformat()

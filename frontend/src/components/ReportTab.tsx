@@ -19,6 +19,29 @@ export default function ReportTab({ focusName }: { focusName: string | null }) {
   const [selected, setSelected] = useState<string | null>(null)
   const [markdown, setMarkdown] = useState('')
   const [loading, setLoading] = useState(false)
+  const [exporting, setExporting] = useState(false)
+  const [exportInfo, setExportInfo] = useState<{ path: string; copied: boolean } | null>(null)
+
+  async function exportForAi() {
+    setExporting(true)
+    setExportInfo(null)
+    try {
+      const r = await rpc<{ path: string; markdown: string; chars: number }>('export_digest_input', {
+        hours: 24,
+      })
+      let copied = false
+      try {
+        await navigator.clipboard.writeText(r.markdown)
+        copied = true
+      } catch {
+        // clipboard API unavailable in some webview contexts — path is shown anyway
+      }
+      setExportInfo({ path: r.path, copied })
+    } catch (e) {
+      setExportInfo({ path: `导出失败：${(e as Error).message}`, copied: false })
+    }
+    setExporting(false)
+  }
 
   useEffect(() => {
     rpc<{ reports: ReportItem[] }>('reports_list')
@@ -66,7 +89,19 @@ export default function ReportTab({ focusName }: { focusName: string | null }) {
       </div>
 
       {/* rendered markdown */}
-      <div className="min-w-0 flex-1 overflow-y-auto rounded-xl border border-ink-700/50 bg-ink-900 p-5">
+      <div className="flex min-w-0 flex-1 flex-col gap-2">
+        <div className="flex items-center gap-3">
+          <button className="btn text-xs" onClick={exportForAi} disabled={exporting}>
+            {exporting ? '导出中…' : '导出给 AI 分析'}
+          </button>
+          {exportInfo && (
+            <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-500" title={exportInfo.path}>
+              {exportInfo.path}
+              {exportInfo.copied && <span className="ml-2 text-ok">✓ 全文已复制到剪贴板</span>}
+            </span>
+          )}
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto rounded-xl border border-ink-700/50 bg-ink-900 p-5">
         {loading ? (
           <div className="text-sm text-zinc-500">加载中…</div>
         ) : html ? (
@@ -79,6 +114,7 @@ export default function ReportTab({ focusName }: { focusName: string | null }) {
         ) : (
           <div className="text-sm text-zinc-600">选择左侧一篇日报查看</div>
         )}
+        </div>
       </div>
     </div>
   )

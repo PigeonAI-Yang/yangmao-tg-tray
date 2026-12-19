@@ -78,6 +78,78 @@ def generate_report(
     return "\n".join(out)
 
 
+def generate_digest_input(
+    db: Database,
+    hours: int = 24,
+    chats: list[str] | None = None,
+    now: datetime | None = None,
+    limit: int = 1000,
+) -> str:
+    """Structured markdown for feeding an external AI — every message kept,
+    grouped per chat, alert-flagged rows lifted into a pinned section on top.
+    Unlike the daily digest this is raw material, not an editorial summary:
+    no dedup-by-text, no spam dropping, no manual-vs-alert judgement.
+    """
+    now = now or cn_now()
+    cutoff = (now - timedelta(hours=hours)).isoformat()
+    rows = db.chat_msg_rows_since(cutoff, chats=chats, limit=limit)
+    rows.reverse()  # chronological inside the groups; cap dropped the oldest
+
+    out: list[str] = [
+        f"# TG 消息导出（近 {hours}h，截至 {now:%Y-%m-%d %H:%M} UTC+8）",
+        "",
+        f"- 消息总数：{len(rows)}" + (f"（已按上限 {limit} 截断，最旧的消息被丢弃）" if len(rows) >= limit else ""),
+        "- 字段：ts 北京时间 / sender 发送者 / alert=1 为告警命中",
+        "",
+    ]
+
+    alerts = [r for r in rows if r.get("alert")]
+    out.append("## 告警置顶")
+    if alerts:
+        for r in alerts:
+            out.append(
+                f"- **【{r['chat_title']}】** `{r['ts'][5:16]}` "
+                f"[{r['account']}] {r['sender'] or '匿名'}: {r['text'][:500]}"
+            )
+    else:
+        out.append("- （无）")
+    out.append("")
+
+    groups: dict[str, list[dict]] = {}
+    for r in rows:
+        groups.setdefault(r["chat_title"] or "未知群", []).append(r)
+    # busiest chat first — the AI reads top-down
+    for title, items in sorted(groups.items(), key=lambda kv: -len(kv[1])):
+        out.append(f"## 群：{title}（{len(items)} 条）")
+        out.append("")
+        for r in items:
+            flag = " ⚠️" if r.get("alert") else ""
+            out.append(
+                f"- `{r['ts'][5:16]}` [{r['account']}] {r['sender'] or '匿名'}{flag}: {r['text']}"
+            )
+        out.append("")
+    if not rows:
+        out.append("（时间窗内无消息）")
+    return "\n".join(out)
+
+
+def write_digest_input(
+    db: Database,
+    exports_dir: str,
+    hours: int = 24,
+    chats: list[str] | None = None,
+    now: datetime | None = None,
+) -> tuple[str, str]:
+    """Write the AI export to exports/digest-input-<ts>.md. Returns (path, body)."""
+    now = now or cn_now()
+    os.makedirs(exports_dir, exist_ok=True)
+    body = generate_digest_input(db, hours=hours, chats=chats, now=now)
+    path = os.path.join(exports_dir, f"digest-input-{now:%Y%m%d-%H%M}.md")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(body)
+    return path, body
+
+
 def write_report(
     db: Database,
     reports_dir: str,

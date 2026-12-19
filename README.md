@@ -8,7 +8,7 @@ A Windows system-tray companion that manages multiple Telegram accounts of your 
 
 ---
 
-## 架构（v0.2）
+## 架构（v0.3）
 
 **Tauri v2 桌面壳 + Python sidecar**：前端 React + TypeScript + Tailwind 深色主题跑在 WebView2（Windows 自带，安装包体积小）；Rust 主机负责进程守护、托盘、JSON-RPC 转发；TG 核心仍是已验证的 telethon 管线，以 sidecar 子进程 `python -u -m yangmao_tg_tray.rpc` 跑，stdio 行分隔 JSON-RPC。安装包内置 PyInstaller 冻结的 `yangmao-tg-rpc.exe`，免装 Python。
 
@@ -22,6 +22,27 @@ A Windows system-tray companion that manages multiple Telegram accounts of your 
 - **代理在 UI 设置**：无 / SOCKS5 / HTTP + 主机端口 + 「测试连接」（真实建连 TG API 测延迟），不用手写 json。
 - **托盘**：左键唤出主窗口，右键菜单（显示窗口 / 立即巡扫 / 退出）；关窗收托盘不退出。
 - **性能预算**：Tauri webview + Rust 内存极低，sidecar 客户端懒加载按需 connect/disconnect；总量 <150MB。
+
+### v0.3 性能与功能地基
+
+- **sqlite WAL + synchronous=NORMAL**（v0.2 已有，v0.3 固化）；`idx_msgs_ts` 重建为 `msgs(ts DESC)` 降序索引；**批量插入单事务**——watcher 攒够 100 条或每群/每轮 sweep 结束一次 commit，FTS 触发器同事务同步。
+- **消息流虚拟滚动**：`@tanstack/react-virtual`，可视窗口 + overscan 8 条渲染，行高动态测量；数据量 2000 条时 DOM 消息节点保持在 ~30–45 条（<50 条）。
+- **messages_recent 增量协议**：新增 `since_id` 参数。前端首次全量 200 条后以 `max_id` 为水位线，每 15s + sweep_batch/sweep_done 事件只拉 `id > since_id` 的增量（不按 hours 窗口过滤，补录旧 ts 消息也不丢），不再每次全量。
+- **benchmark**：`python scripts/benchmark_feed.py`——插入 5000 条假消息后测 `messages_recent(hours=6, limit=200)`。实测（Windows, Python 3.11.9, sqlite 3.45.1）：
+
+  | 指标 | 实测 |
+  |---|---|
+  | 5000 条批量插入 | ~316ms（约 15,800 条/秒） |
+  | messages_recent avg | **0.51 ms**（目标 <50ms） |
+  | messages_recent p95 | 0.65 ms |
+  | messages_recent min/max | 0.45 / 1.03 ms |
+  | 查询计划 | `SEARCH msgs USING INDEX idx_msgs_ts` ✓ |
+
+  脚本报 FAIL 并以退出码 1 结束时说明性能回退。
+
+- **全文搜索（FTS5 trigram）**：`msgs_fts` 虚拟表 + insert/delete/update 触发器镜像 `msgs.text`；trigram 分词保证中文子串可搜（unicode61 不切中文）。`messages_search(query, chat_filter, hours, limit)`——query ≥3 字走 FTS MATCH（短语引号包裹=子串语义），<3 字或 trigram 不可用时降级 instr() 扫描。前端消息流顶栏搜索框 300ms 防抖，结果关键词 `<mark>` 高亮，时间窗 24h/3天/7天/30天 可选。
+- **多账号矩阵**：`account_stats` 返回每账号 盯群数 / 最近 1h 消息数 / 连接状态灯（绿=listener live 实时推送、黄=polling 轮询、红=listener error），侧栏账号卡实时展示；「批量加群」在设置页——群链接列表（t.me/xxx、@xxx、t.me/+邀请链接、joinchat）×勾选账号，`join_chats` 逐账号顺序执行，群间 1.5s 防风控，逐项回报 joined/already in/flood wait/错误。
+- **AI 导出管线**：`export_digest_input(hours, chats)`——按群分组的结构化 markdown（告警置顶，每条含 ts/sender/text，群按消息量排序），落 `exports/digest-input-<ts>.md` 并返回全文；日报 tab「导出给 AI 分析」按钮一键生成 + 自动复制全文到剪贴板。
 
 ## 安装（用户）
 
@@ -52,7 +73,7 @@ sidecar 解析顺序：应用 exe 旁的 `yangmao-tg-rpc.exe` → 系统 python 
 
 ## JSON-RPC 通道
 
-一行一个 JSON 对象，stdin 进 stdout 出。请求 `{"id":N,"method":...,"params":{}}`，响应 `{"id":N,"ok":bool,"result"|"error"}`，通知 `{"event":...,"data":...}`（qr_login_state / sweep_state / sweep_done / report_ready / sidecar_ready）。方法表：`accounts_list, qr_login_start, qr_login_password, sweep_now, sweep_status, sweep_interval_set, report_generate, report_times_get/set, proxy_get/set, proxy_test, watch_get/set, config_get, shutdown`。
+一行一个 JSON 对象，stdin 进 stdout 出。请求 `{"id":N,"method":...,"params":{}}`，响应 `{"id":N,"ok":bool,"result"|"error"}`，通知 `{"event":...,"data":...}`（qr_login_state / sweep_state / sweep_done / report_ready / sidecar_ready）。方法表：`accounts_list, qr_login_start, qr_login_password, sweep_now, sweep_status, sweep_interval_set, report_generate, report_times_get/set, proxy_get/set, proxy_test, watch_get/set, config_get, shutdown, messages_recent(since_id), feed_retention_set, reports_list, report_read`；v0.3 新增：`messages_search, account_stats, join_chats, export_digest_input`。
 
 ## 配置 `watch.json`
 
