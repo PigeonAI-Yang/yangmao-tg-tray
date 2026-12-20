@@ -762,7 +762,7 @@ async def amain(home: str | None = None) -> None:
     logging.basicConfig(level=logging.WARNING, stream=sys.stderr,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     server = RpcServer(home)
-    _emit({"event": "sidecar_ready", "data": {"version": "0.3.0", "data_dir": server.paths.root}})
+    _emit({"event": "sidecar_ready", "data": {"version": "0.4.0", "data_dir": server.paths.root}})
 
     lines: queue.Queue[str | None] = queue.Queue()
     threading.Thread(target=_stdin_thread, args=(lines,), daemon=True).start()
