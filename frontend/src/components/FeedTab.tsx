@@ -497,7 +497,7 @@ export default function FeedTab({
       <div className="flex items-center gap-1.5 border-b pb-2.5 hairline">
         <span className="hidden shrink-0 text-[11.5px] tabular-nums text-label-tertiary min-[620px]:inline">
           今日 {todayStats.n} 条
-          {todayStats.alerts > 0 ? ` · ${todayStats.alerts} 告警` : ''} · {onlineCount} 群在线
+          {todayStats.alerts > 0 ? ` · ${todayStats.alerts} 告警` : ''} · {onlineCount} 账号在线
         </span>
         <ChatFilter chats={chats} counts={chatCounts} selected={selected} onToggle={toggleChat} />
 
