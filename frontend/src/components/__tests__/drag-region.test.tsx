@@ -30,6 +30,8 @@ function renderTopBar() {
     <TopBar
       sweeping={false}
       intervalMin={5}
+      lastDoneAt={null}
+      sweepStartedAt={null}
       onSweepNow={() => {}}
       onReport={() => {}}
       onOpenSettings={() => {}}

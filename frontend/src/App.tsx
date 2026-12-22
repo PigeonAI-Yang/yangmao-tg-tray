@@ -9,6 +9,7 @@ import QrLoginModal from './components/QrLoginModal'
 import SettingsModal from './components/SettingsModal'
 import TopBar from './components/TopBar'
 import SegmentedControl from './components/ui/SegmentedControl'
+import EmptyGuide from './components/ui/EmptyGuide'
 
 type Tab = 'feed' | 'detail' | 'report'
 
@@ -26,6 +27,8 @@ export default function App() {
   const [feed, setFeed] = useState<FeedMessage[]>([])
   const [feedRetention, setFeedRetention] = useState(200)
   const [accountStats, setAccountStats] = useState<AccountStat[]>([])
+  const [lastSweepDoneAt, setLastSweepDoneAt] = useState<number | null>(null)
+  const [sweepStartedAt, setSweepStartedAt] = useState<number | null>(null)
   // incremental watermark — after the initial full load only rows with
   // id > sinceId are ever pulled; live push events carry no row id and
   // merge through the dedupe key instead
@@ -85,13 +88,13 @@ export default function App() {
       .catch(() => undefined)
     const timer = setInterval(() => {
       pullIncremental()
-      rpc<{ stats: AccountStat[] }>('account_stats')
-        .then((r) => setAccountStats(r.stats))
+      rpc<{ stats?: AccountStat[] }>('account_stats')
+        .then((r) => setAccountStats(r.stats ?? []))
         .catch(() => undefined)
     }, 15000)
     // first stats paint does not wait a full interval
-    rpc<{ stats: AccountStat[] }>('account_stats')
-      .then((r) => setAccountStats(r.stats))
+    rpc<{ stats?: AccountStat[] }>('account_stats')
+      .then((r) => setAccountStats(r.stats ?? []))
       .catch(() => undefined)
     return () => clearInterval(timer)
   }, [pullIncremental])
@@ -118,7 +121,9 @@ export default function App() {
           flash('账号已登录')
         }
       } else if (ev.event === 'sweep_state') {
-        setSweeping((ev.data as { sweeping: boolean }).sweeping)
+        const sw = (ev.data as { sweeping: boolean }).sweeping
+        if (sw) setSweepStartedAt(Date.now())
+        setSweeping(sw)
       } else if (ev.event === 'new_message') {
         pushFeed(ev.data as FeedMessage)
       } else if (ev.event === 'sweep_batch') {
@@ -129,11 +134,12 @@ export default function App() {
         const results = (ev.data as { results: SweepResult[] }).results
         const total = results.reduce((n, r) => n + (r.new ?? 0), 0)
         const alerts = results.reduce((n, r) => n + (r.alerts ?? 0), 0)
+        setLastSweepDoneAt(Date.now())
         flash(`巡扫完成：新增 ${total} 条，告警 ${alerts} 条`)
         refreshAccounts().catch(() => undefined)
         pullIncremental()
-        rpc<{ stats: AccountStat[] }>('account_stats')
-          .then((r) => setAccountStats(r.stats))
+        rpc<{ stats?: AccountStat[] }>('account_stats')
+          .then((r) => setAccountStats(r.stats ?? []))
           .catch(() => undefined)
       } else if (ev.event === 'report_ready') {
         flash('日报已生成')
@@ -153,6 +159,39 @@ export default function App() {
   }
 
   const account = accounts.find((a) => a.user_id === selected) ?? null
+
+  // keyboard shortcuts: ⌘1/2/3 switch tabs, ⌘F focuses feed search,
+  // Esc closes the topmost modal (QR login first, then settings)
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      const mod = e.metaKey || e.ctrlKey
+      if (mod && !e.shiftKey && !e.altKey) {
+        const k = e.key
+        if (k === '1' || k === '2' || k === '3') {
+          e.preventDefault()
+          setTab(k === '1' ? 'feed' : k === '2' ? 'detail' : 'report')
+          return
+        }
+        if (k.toLowerCase() === 'f') {
+          e.preventDefault()
+          setTab('feed')
+          // the search input only exists while the feed tab is mounted —
+          // give React one tick to render it before focusing
+          setTimeout(() => {
+            const focus = (window as unknown as { __focusFeedSearch?: () => void }).__focusFeedSearch
+            focus?.()
+          }, 60)
+          return
+        }
+      }
+      if (e.key === 'Escape') {
+        if (qrOpen) setQrOpen(false)
+        else if (settingsOpen) setSettingsOpen(false)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [qrOpen, settingsOpen])
 
   return (
     <div className="flex h-screen overflow-hidden">
@@ -174,6 +213,8 @@ export default function App() {
         <TopBar
           sweeping={sweeping}
           intervalMin={intervalMin}
+          lastDoneAt={lastSweepDoneAt}
+          sweepStartedAt={sweepStartedAt}
           onSweepNow={() => {
             setSweeping(true) // optimistic — cleared by sweep_state/sweep_done events
             rpc('sweep_now').catch(() => setSweeping(false))
@@ -205,7 +246,7 @@ export default function App() {
             />
           </div>
           {tab === 'feed' ? (
-            <FeedTab messages={feed} onClear={() => setFeed([])} retention={feedRetention} />
+            <FeedTab messages={feed} onClear={() => setFeed([])} retention={feedRetention} stats={accountStats} />
           ) : tab === 'report' ? (
             <ReportTab focusName={reportFocus} />
           ) : account ? (
@@ -214,13 +255,10 @@ export default function App() {
             </div>
           ) : (
             <div className="flex h-full items-center justify-center">
-              <div className="rise-in text-center">
-                <svg width="52" height="52" viewBox="0 0 20 20" className="mx-auto text-[#55555f]" fill="currentColor" aria-hidden="true">
-                  <path d="M10 2a8 8 0 1 0 7.7 10.3c.2-.8-.4-1.5-1.2-1.5-.6 0-1.1.4-1.3 1A5.5 5.5 0 1 1 10 4.5c1.7 0 3.2.8 4.2 2H13a1.3 1.3 0 0 0 0 2.6h4.9c.7 0 1.3-.6 1.3-1.3V3a1.3 1.3 0 0 0-2.6 0v1.3A8 8 0 0 0 10 2z" />
-                </svg>
-                <div className="mt-3 text-[15px] font-semibold text-label-primary">还没有账号</div>
-                <div className="mt-1 text-[13px] text-label-secondary">点侧栏底部「添加账号」扫码登录</div>
-              </div>
+              <EmptyGuide
+                title="还没有账号"
+                steps={['点侧栏底部「添加账号」扫码登录', '在账号详情勾选要盯的群', '设置巡扫间隔，等下一轮入库']}
+              />
             </div>
           )}
         </main>

@@ -173,6 +173,27 @@ body::before {
     animation: mac-rise 220ms cubic-bezier(0.25, 0.1, 0.25, 1) backwards;
   }
 
+  /* feed list rows: continuous surface, hairline separators, hover lift */
+  .feed-row {
+    position: relative;
+    box-shadow: inset 0 -0.5px 0 0 rgba(255, 255, 255, 0.07);
+    transition: background-color 160ms cubic-bezier(0.25, 0.1, 0.25, 1);
+  }
+  .feed-row:hover {
+    background: rgba(255, 255, 255, 0.045);
+  }
+  /* each row sits inside its own absolute-positioned wrapper, so :last-child
+     on .feed-row would match every row — scope the "no trailing hairline" to
+     the last wrapper inside the panel instead */
+  .feed-panel > div:last-child .feed-row {
+    box-shadow: none;
+  }
+
+  /* fresh-message entrance: fade + 6px rise, one-shot, ~200ms */
+  .feed-row.fresh {
+    animation: feed-fresh 200ms cubic-bezier(0.25, 0.1, 0.25, 1) backwards;
+  }
+
   /* macOS alert panel material */
   .alert-panel {
     background: rgba(41, 41, 48, 0.78);
@@ -271,6 +292,17 @@ body::before {
   100% {
     opacity: 1;
     transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes feed-fresh {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
   }
 }
 
