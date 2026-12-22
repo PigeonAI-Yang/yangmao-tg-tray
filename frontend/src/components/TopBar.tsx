@@ -25,6 +25,7 @@ export default function TopBar({
     <header
       className="vibrancy flex h-[52px] items-center gap-2.5 border-b hairline px-4"
       style={{ background: 'rgba(34,34,41,0.55)' }}
+      data-tauri-drag-region="deep"
     >
       <div className="flex items-center gap-2.5" data-tauri-drag-region>
         <img
