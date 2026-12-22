@@ -1,19 +1,27 @@
 /**
  * Regression tests for the titlebar drag-region wiring.
  *
- * Root cause of the v0.4.0 drag failure: the macOS UI rebuild switched to
- * `decorations:false` and relied on `data-tauri-drag-region`, but the Tauri
- * ACL permission `core:window:allow-start-dragging` was missing, so the
- * runtime denied `plugin:window|start_dragging`. The DOM markers are the other
- * half of the contract — if they drift (drag region swallowed by buttons, or
- * no draggable blank area left), dragging breaks again even with the ACL fixed.
+ * v0.4.0 had two stacked drag failures:
+ *   1. The ACL permission `core:window:allow-start-dragging` was missing (fixed in PR #17).
+ *   2. The center TopBar marked drag regions with BARE `data-tauri-drag-region`.
+ *      Per Tauri's drag.js, a bare attribute only drags when the click target is
+ *      that exact element (`el === composedPath[0]`); clicking a child does not.
+ *      The center header itself carried no marker, so most of its strip — the
+ *      padding, the divider, the status capsule — never resolved to a drag region,
+ *      and the spacer that did was squeezed too thin to hit. Result: only the
+ *      left Sidebar strip dragged.
  *
- * These tests pin the DOM contract. They cannot exercise the native window
- * manager — the actual drag feel is verified on a live window — but they catch
- * the regressions that are machine-checkable.
+ * The fix marks the whole center `<header>` as `data-tauri-drag-region="deep"`,
+ * so any non-interactive point in the strip drags. Buttons inside stay clickable
+ * because Tauri's isClickableElement() blocks dragging for BUTTON/A/INPUT/etc.
+ *
+ * These tests pin that real contract. They cannot exercise the native window
+ * manager — drag feel is verified on a live window — but they catch the DOM
+ * drift that would silently break dragging again.
  */
 import { describe, it, expect } from 'vitest'
 import { render } from '@testing-library/react'
+
 import TopBar from '../TopBar'
 import TrafficLights from '../TrafficLights'
 
@@ -30,26 +38,33 @@ function renderTopBar() {
 }
 
 describe('TopBar drag regions', () => {
-  it('exposes at least one draggable blank area', () => {
+  it('marks the header itself as a deep drag region so the whole strip drags', () => {
     const { container } = renderTopBar()
-    const dragEls = container.querySelectorAll('[data-tauri-drag-region]')
-    expect(dragEls.length).toBeGreaterThanOrEqual(1)
+    const header = container.querySelector('header')
+    expect(header).not.toBeNull()
+    // deep is required: a bare attribute only drags on direct clicks, which is
+    // exactly the regression that left the center strip undraggable
+    expect(header!.getAttribute('data-tauri-drag-region')).toBe('deep')
   })
 
-  it('marks the flexible spacer as a drag region', () => {
+  it('does not disable dragging anywhere inside the header strip', () => {
     const { container } = renderTopBar()
-    const spacer = container.querySelector('.flex-1[data-tauri-drag-region]')
-    expect(spacer).not.toBeNull()
+    const header = container.querySelector('header')!
+    // no element may carry data-tauri-drag-region="false", or that spot becomes
+    // an undraggable hole in the strip
+    const holes = header.querySelectorAll('[data-tauri-drag-region="false"]')
+    expect(holes.length).toBe(0)
   })
 
-  it('never puts a drag region on an interactive button', () => {
+  it('relies on clickable-tag blocking, not nested bare regions, for its buttons', () => {
     const { container } = renderTopBar()
-    const buttons = container.querySelectorAll('button')
+    const buttons = container.querySelectorAll('header button')
     expect(buttons.length).toBeGreaterThan(0)
     for (const btn of Array.from(buttons)) {
-      expect(btn.hasAttribute('data-tauri-drag-region')).toBe(false)
-      // a button must not sit inside a drag region either, or clicks turn into drags
-      expect(btn.closest('[data-tauri-drag-region]')).toBeNull()
+      // a button must not itself opt INTO being a drag region — that would make
+      // clicking the button start a drag instead of activating it
+      const attr = btn.getAttribute('data-tauri-drag-region')
+      expect(attr === '' || attr === 'true').toBe(false)
     }
   })
 })
