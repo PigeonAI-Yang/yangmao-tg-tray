@@ -150,7 +150,8 @@ export default function SettingsModal({
           </button>
         </div>
 
-        <section className="mt-5">
+        <div className="mt-5 text-[11px] font-semibold tracking-wide text-label-tertiary">网络</div>
+        <section className="mt-2">
           <div className="label">代理</div>
           <div className="mt-2 flex gap-2">
             <select
@@ -191,7 +192,8 @@ export default function SettingsModal({
 
         <div className="my-5 h-px" style={{ background: 'rgba(255,255,255,0.07)' }} />
 
-        <section>
+        <div className="text-[11px] font-semibold tracking-wide text-label-tertiary">巡扫与日报</div>
+        <section className="mt-2">
           <div className="label">巡扫间隔 — <span className="text-label-primary">{intervalMin}</span> 分钟</div>
           <input
             type="range"
@@ -223,7 +225,8 @@ export default function SettingsModal({
 
         <div className="my-5 h-px" style={{ background: 'rgba(255,255,255,0.07)' }} />
 
-        <section>
+        <div className="text-[11px] font-semibold tracking-wide text-label-tertiary">消息流</div>
+        <section className="mt-2">
           <div className="label">消息流保留条数 — <span className="text-label-primary">{feedRetention}</span></div>
           <input
             type="range"
@@ -239,7 +242,8 @@ export default function SettingsModal({
 
         <div className="my-5 h-px" style={{ background: 'rgba(255,255,255,0.07)' }} />
 
-        <section>
+        <div className="text-[11px] font-semibold tracking-wide text-label-tertiary">群组</div>
+        <section className="mt-2">
           <div className="flex items-center justify-between">
             <div className="label">群自动发现 — 候选{candidates.length ? `（${candidates.length}）` : ''}</div>
             <button
@@ -361,7 +365,8 @@ export default function SettingsModal({
         
         <div className="my-5 h-px" style={{ background: 'rgba(255,255,255,0.07)' }} />
 
-        <section>
+        <div className="text-[11px] font-semibold tracking-wide text-label-tertiary">数据</div>
+        <section className="mt-2">
 
           <div className="label">数据目录</div>
           <div className="mt-2 flex items-center gap-2">

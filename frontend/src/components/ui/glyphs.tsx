@@ -106,3 +106,30 @@ export function GlyphClose() {
     <path d="M5.2 5.2a1.2 1.2 0 0 1 1.7 0L10 8.3l3.1-3.1a1.2 1.2 0 0 1 1.7 1.7L11.7 10l3.1 3.1a1.2 1.2 0 0 1-1.7 1.7L10 11.7l-3.1 3.1a1.2 1.2 0 0 1-1.7-1.7L8.3 10 5.2 6.9a1.2 1.2 0 0 1 0-1.7z" />
   )
 }
+
+/** Small × for inline clear buttons (search field). */
+export function GlyphCloseSmall() {
+  return (
+    <path d="M10 8.2 8.2 10 10 11.8 11.8 10 10 8.2zM8.2 10 10 8.2 11.8 10 10 11.8z" />
+  )
+}
+
+/** Down chevron for dropdown triggers. */
+export function GlyphChevronDown() {
+  return <path d="M4.8 7.6 10 12.8l5.2-5.2-1.2-1.2L10 10.4 6 6.4z" />
+}
+
+/** Two overlapping rounded rects — copy glyph. */
+export function GlyphCopy() {
+  return (
+    <>
+      <path d="M12.5 3h-8a1.5 1.5 0 0 0-1.5 1.5v11a1.5 1.5 0 0 0 1.5 1.5h8a1.5 1.5 0 0 0 1.5-1.5v-11a1.5 1.5 0 0 0-1.5-1.5z" opacity="0.45" />
+      <path d="M7.5 6.5h8a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 1-1.5 1.5h-8a1.5 1.5 0 0 1-1.5-1.5v-9a1.5 1.5 0 0 1 1.5-1.5z" />
+    </>
+  )
+}
+
+/** Check mark for selected states. */
+export function GlyphCheck() {
+  return <path d="M8.6 13.4 5.9 10.7l-1.2 1.2 3.9 3.9 8.6-8.6-1.2-1.2z" />
+}
