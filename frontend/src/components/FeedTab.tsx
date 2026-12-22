@@ -387,7 +387,7 @@ export default function FeedTab({
       const fresh = freshKeysRef.current
       if (!seen) {
         const s = new Set<string>()
-        for (const m of messages) s.add(msgKey(m, messages.indexOf(m)))
+        for (let i = 0; i < messages.length; i++) s.add(msgKey(messages[i], i))
         seenRef.current = s
         fresh.clear()
       } else {
