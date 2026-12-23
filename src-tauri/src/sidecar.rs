@@ -22,18 +22,20 @@ pub struct Sidecar {
 impl Sidecar {
     pub fn spawn(app: &tauri::AppHandle) -> Result<Self, String> {
         let mut cmd = sidecar_command()?;
-        // Pin the data dir to the exe's own folder and spawn there —
-        // without this the sidecar inherits the launch cwd and its
-        // accounts/db land in a random directory while the UI shows
-        // nothing (Paths() resolves relative paths from cwd).
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
                 cmd.current_dir(dir);
+                // `--home` wins over YANGMAO_TG_TRAY_HOME on the python
+                // side, so we resolve the override here and pass it
+                // explicitly — keeping the env var set in the user's
+                // environment effective without letting the sidecar
+                // inherit a stale cwd-based default.
+                let home = resolve_home(dir);
                 let has_home = cmd
                     .get_args()
                     .any(|a| a == std::ffi::OsStr::new("--home"));
                 if !has_home {
-                    cmd.arg("--home").arg(dir);
+                    cmd.arg("--home").arg(home);
                 }
             }
         }
@@ -135,6 +137,28 @@ impl Sidecar {
     }
 }
 
+/// Data-dir precedence for the sidecar `--home` argument:
+/// 1. `YANGMAO_TG_TRAY_HOME` env var (non-empty) → absolute-ized and used
+/// 2. the directory containing the app executable (today's default)
+///
+/// Returning a `PathBuf` keeps callers free of `OsStr` juggling; the
+/// caller passes it straight to `Command::arg`.
+fn resolve_home(exe_dir: &std::path::Path) -> std::path::PathBuf {
+    match std::env::var_os("YANGMAO_TG_TRAY_HOME") {
+        Some(raw) if !raw.is_empty() => {
+            let p = std::path::PathBuf::from(raw);
+            if p.is_absolute() {
+                p
+            } else {
+                // Relative env values resolve against the exe dir, not the
+                // inherited cwd — the sidecar's cwd is pinned there anyway.
+                exe_dir.join(p)
+            }
+        }
+        _ => exe_dir.to_path_buf(),
+    }
+}
+
 /// Resolve how to start the python sidecar:
 /// 1. frozen `yangmao-tg-rpc.exe` sitting next to the app exe (release bundle)
 /// 2. `python -u -m yangmao_tg_tray.rpc` from the dev venv / system python
@@ -172,3 +196,46 @@ fn which_exists(prog: &str) -> bool {
 }
 
 use tauri::Emitter;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    // env vars are process-global; serialize the cases so parallel test
+    // threads can't stomp on each other's YANGMAO_TG_TRAY_HOME.
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    fn exe_dir() -> std::path::PathBuf {
+        std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf()
+    }
+
+    #[test]
+    fn resolve_home_precedence() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = exe_dir();
+
+        // Absolute env value wins verbatim. Use temp_dir so the path is
+        // absolute on every platform and clearly different from exe_dir
+        // (Windows rejects "/tmp/..." as non-absolute).
+        let abs = std::env::temp_dir().join("yt-home-test");
+        std::env::set_var("YANGMAO_TG_TRAY_HOME", &abs);
+        assert_eq!(
+            resolve_home(&dir),
+            abs
+        );
+
+        std::env::set_var("YANGMAO_TG_TRAY_HOME", "data-root");
+        assert_eq!(resolve_home(&dir), dir.join("data-root"));
+
+        std::env::set_var("YANGMAO_TG_TRAY_HOME", "");
+        assert_eq!(resolve_home(&dir), dir);
+
+        std::env::remove_var("YANGMAO_TG_TRAY_HOME");
+        assert_eq!(resolve_home(&dir), dir);
+    }
+}
